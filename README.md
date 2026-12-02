@@ -29,7 +29,7 @@ Necesitas LabVIEW 2026 para Linux (Community o Professional) con LabVIEWCLI, Pyt
 ≥ 3.10, `curl`, `unzip` y Claude Code.
 
 ```bash
-git clone https://github.com/<tu-usuario>/labview-mcp-linux.git ~/labview-mcp-linux
+git clone https://github.com/jesusvillar79/labview-mcp-linux.git ~/labview-mcp-linux
 cd ~/labview-mcp-linux
 ./setup.sh --register
 ```

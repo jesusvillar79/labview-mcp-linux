@@ -171,7 +171,7 @@ Linux**, versión 26.3.1, paquete `ni-labview-2026-community`. En ese paquete
 * Claude Code.
 
 ```bash
-git clone https://github.com/<tu-usuario>/labview-mcp-linux.git ~/labview-mcp-linux
+git clone https://github.com/jesusvillar79/labview-mcp-linux.git ~/labview-mcp-linux
 cd ~/labview-mcp-linux
 ./setup.sh --register        # descarga el motor, crea .venv, genera helpers y registra el MCP
 claude mcp list              # debe mostrar: labview-linux ... ✔ Connected
