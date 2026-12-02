@@ -3,6 +3,14 @@
 Guía y resumen de los cambios: de **Zühlke labview-mcp**, que solo funciona en Windows, a
 **labview-mcp-linux**, probado con **LabVIEW 2026 Community Edition para Linux**.
 
+🇬🇧 [English version](GUIDE.md)
+
+> **El mérito es de Zühlke.** El motor que entiende los VIs, el formato AIXML, los VIs
+> auxiliares y la documentación son trabajo de
+> [Zühlke labview-mcp](https://github.com/Zuehlke/labview-mcp) (MIT). Esta guía explica
+> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 800 líneas propias frente a
+> unas 57 000 de Zühlke, que se usan sin modificar.
+
 ---
 
 ## 1. El punto de partida: por qué el plugin no funciona en Linux
@@ -100,6 +108,27 @@ Los auxiliares de Zühlke tienen controles sueltos. `build_helpers.py` reescribe
 4. Marca los tres terminales como `recommended`. Si alguno es `required`, se produce el
    **error 1031** por discrepancia de conector.
 
+```mermaid
+flowchart LR
+    subgraph O["Auxiliar de Zühlke (original)"]
+        c1["control: VI Path"]
+        c2["control: Input Names"]
+        c3["control: Input Values"]
+        o1["indicador: values xml"]
+        o2["indicador: error xml"]
+    end
+    subgraph N["Auxiliar adaptado (conector 4815)"]
+        IN["Inputs: array de strings<br/>conIdx 11"] --> I0["Index Array 0"] & I1["Index Array 1"] & I2["Index Array 2"]
+        CAT["Concatenate Strings<br/>separador @@LVMCP@@"] --> OUT["Output: string<br/>conIdx 2"]
+        RC["Return Code: int32<br/>conIdx 3"]
+    end
+    c1 -. "mismo nombre de cable" .-> I0
+    c2 -.-> I1
+    c3 -.-> I2
+    o1 -.-> CAT
+    o2 -.-> CAT
+```
+
 Con eso se obtienen:
 
 * `mcp_run_and_read.vi`: asigna valores a los controles por nombre, ejecuta el VI y lee
@@ -191,7 +220,7 @@ Pídeselo a Claude con tus palabras:
 * «Crea un VI que sume los elementos de un array y cuente cuántos superan un umbral».
   Claude escribe el AIXML, ejecuta `lint_aixml`, `generate_vi` y `run_vi`, y comprueba
   el resultado.
-* «Explícame qué hace `~/Documents/LabVIEW-VIs/Media columnas CSV.vi`». Usa
+* «Explícame qué hace `~/Documents/LabVIEW/mi_vi.vi`». Usa
   `vi_to_aixml`.
 * «¿Por qué está roto este VI?». Usa `check_vi`.
 

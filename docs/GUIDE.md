@@ -1,0 +1,288 @@
+# Running Zühlke's labview-mcp on Linux
+
+This guide summarizes how **Zühlke labview-mcp** (Windows only) was bridged to
+**labview-mcp-linux**. The result was tested with **LabVIEW 2026 Community Edition for
+Linux**.
+
+🇪🇸 [Versión en español](GUIA-CAMBIOS.md)
+
+> **Credit goes to Zühlke.** The following are all
+> [Zühlke labview-mcp](https://github.com/Zuehlke/labview-mcp)'s work (MIT):
+>
+> * the engine that understands VIs;
+> * the AIXML format;
+> * the helper VIs;
+> * the documentation.
+>
+> This guide only explains how that work was connected to LabVIEW on Linux. The bridge is
+> about 800 lines of our own code. It drives about 57,000 lines of Zühlke's code, which
+> are used unchanged.
+
+---
+
+## 1. Starting point: why the plugin does not run on Linux
+
+The official plugin is installed with:
+
+```bash
+claude plugin marketplace add Zuehlke/labview-mcp
+claude plugin install labview-mcp@zuehlke-labview
+```
+
+On Linux it installs but cannot start: `EACCES: permission denied, posix_spawn`. It has
+three parts, and only one of them is portable:
+
+| Plugin part | Technology | Linux? |
+|---|---|---|
+| MCP server `LabVIEWMCP.exe` | .NET / C#, built for Windows x64 | **No** |
+| Bridge to LabVIEW | LabVIEW gRPC add-on `lvai` (Windows only) + PowerShell | **No** |
+| **pylabview** engine (VI ⇄ AIXML text), docs, skeletons, lint | pure Python | **Yes** |
+
+The plugin's 7 agents call the `.exe`'s `lvai_*` tools, so they do not work on Linux
+either. These are:
+
+* VI generator;
+* VI editor;
+* classes;
+* DQMH;
+* Caraya, LUnit and VI Tester tests;
+* Word docs.
+
+**Key idea:** keep the Python part exactly as it is, and replace only the bridge to
+LabVIEW. Instead of gRPC, the bridge uses NI's **LabVIEWCLI**, which NI does ship for
+Linux.
+
+---
+
+## 2. Architecture: before and after
+
+```
+ZÜHLKE (Windows)                              LABVIEW-MCP-LINUX
+────────────────                              ─────────────────
+Claude ─MCP─► LabVIEWMCP.exe (.NET)           Claude ─MCP─► server.py (Python, mcp SDK 2.x)
+                ├─ pylabview (Python)                         ├─ pylabview (Python)   ← same engine, unchanged
+                └─ gRPC ─► lvai add-on ─► LV                  └─ LabVIEWCLI ─VI Server :3363─► LabVIEW Community
+                                                                   RunVI + helpers/*.vi        (headless)
+```
+
+The [README](../README.md#how-it-works) has flow and sequence diagrams of the whole
+system.
+
+---
+
+## 3. Reused as-is (Zühlke, MIT)
+
+`setup.sh` downloads these from the official **v3.3.6** release
+(`github.com/Zuehlke/labview-mcp/releases`). This repository does not redistribute them.
+
+* `pylabview/app`: the `.vi` reader and composer, a fork of mefistotelis/pylabview.
+* `scripts/aixml-pylabview`: `vi2aixml.py` and `aixml2vi.py`, plus the parts catalogue
+  (≈ 48 MB).
+* `scripts/aixml-skeletons`: proven AIXML templates.
+* `scripts/aixml_lint.py`: AIXML checking without LabVIEW.
+* `docs/`: AIXML reference and TSV tables.
+* `lvai_run_and_read_typed.xml` and `lvai_exec_state.xml`: Zühlke's helper VIs as text.
+  This repository adapts them.
+
+## 4. What was changed or added
+
+### 4.1 Running the engine on Linux without touching its code
+
+| Problem | Fix |
+|---|---|
+| `AttributeError: get_flattened_data`, because the Pillow 10.2 that ships with Ubuntu/Mint is too old | A private `.venv` with **Pillow ≥ 12.1** |
+| `FileNotFoundError: docs/connector-pane-typecodes.tsv`, *"Spreadsheet String To Array not known"* | The engine looks for its files two levels up. Keep the layout `engine/pylabview/app`, `engine/scripts/...`, `engine/docs` |
+| `lvheap.py` finds its root by looking for a (Windows) `pylabview.cmd` | `setup.sh` creates an empty `engine/pylabview/pylabview.cmd` |
+| Docs ship with CRLF line endings | `setup.sh` converts them to LF |
+| The engine needs `--labview-root` | Read from `/etc/natinst/labview-*/labview.dir`, or from the `LABVIEW_ROOT` variable |
+
+### 4.2 Replacing gRPC with LabVIEWCLI (`lvenv.py`)
+
+| Problem | Fix |
+|---|---|
+| Error **-350004**: LabVIEW path unknown | Always pass `-LabVIEWPath /usr/local/natinst/LabVIEW-2026-64/labview` |
+| Error **-350050**: *"-VIPath required"*, even though it was given | `-Headless` must come **last**. If it comes earlier, LabVIEWCLI stops parsing the operation's arguments |
+| The call hangs forever | LabVIEW inherits the CLI's stdout, so a pipe never closes. Output goes to a **file**, with `start_new_session=True` |
+| X11 noise (`keysym`, `xkbcomp`) in the output | Filtered out |
+| Slow start | LabVIEW stays running on port **3363**. The first call takes about 30 s; later calls take about 4 s |
+
+### 4.3 Helper VIs for `LabVIEWCLI RunVI`
+
+The helper VIs are built by `build_helpers.py`.
+
+`LabVIEWCLI -OperationName RunVI` can only call a VI that has one fixed connector pane.
+That pane is **pattern 4815**, with three terminals:
+
+| Terminal | Type | conIdx |
+|---|---|---|
+| input | array of strings | 11 |
+| output | string | 2 |
+| output | int32 | 3 |
+
+Zühlke's helpers have separate, standalone controls. `build_helpers.py` rewrites their
+AIXML in four steps:
+
+1. It removes each input control. In its place it adds an **Index Array** over a new
+   `Inputs` control. The Index Array outputs the *same wire name* as the removed
+   control, so the rest of the diagram stays untouched.
+2. It concatenates the string outputs into `Output`, separated by `\n@@LVMCP@@\n`.
+3. It routes the error code to `Return Code`.
+4. It marks all three terminals as `recommended`. If any of them is `required`, the call
+   fails with **error 1031** (connector-pane mismatch).
+
+```mermaid
+flowchart LR
+    subgraph O["Zühlke helper (original)"]
+        c1["control: VI Path"]
+        c2["control: Input Names"]
+        c3["control: Input Values"]
+        o1["indicator: values xml"]
+        o2["indicator: error xml"]
+    end
+    subgraph N["Adapted helper (pane 4815)"]
+        IN["Inputs: string array<br/>conIdx 11"] --> I0["Index Array 0"] & I1["Index Array 1"] & I2["Index Array 2"]
+        CAT["Concatenate Strings<br/>separator @@LVMCP@@"] --> OUT["Output: string<br/>conIdx 2"]
+        RC["Return Code: int32<br/>conIdx 3"]
+    end
+    c1 -. "same wire name" .-> I0
+    c2 -.-> I1
+    c3 -.-> I2
+    o1 -.-> CAT
+    o2 -.-> CAT
+```
+
+This produces two helpers:
+
+* `mcp_run_and_read.vi`: sets controls by name, runs the VI and reads **all**
+  indicators as XML.
+* `mcp_exec_state.vi`: reports whether the VI is runnable, with linker errors, compile
+  errors and details.
+
+### 4.4 The new MCP server (`server.py`)
+
+* It uses the `mcp` SDK 2.3. In version 2, `FastMCP` became
+  `from mcp.server.mcpserver import MCPServer`.
+* It has 19 tools:
+  * **text tools** (AIXML, lint, skeletons, reference) work without LabVIEW;
+  * **execution tools** (`generate_vi`, `check_vi`, `run_vi`, `mass_compile`) use
+    LabVIEW;
+  * **search tools** cover examples, `vi.lib` and a cache of exported examples, which is
+    used to learn terminal names.
+* `generate_vi` works in four steps:
+  1. composes the VI into a temporary file;
+  2. keeps a `.bak-<date>` backup of any existing file;
+  3. replaces the file;
+  4. verifies the result with `mcp_exec_state.vi`.
+* `node_usage` looks up how a primitive is wired in NI's examples, so terminal names
+  are never guessed. For example, `Greater?` has the terminals `x`, `y` and `x > y?`.
+  The cache lives in `~/.cache/labview-mcp-linux/aixml`. On the test machine, 1286 of
+  1500 example VIs were exported.
+
+### 4.5 Tool mapping
+
+| Zühlke (Windows) | labview-mcp-linux |
+|---|---|
+| `lvai_status`, `pylv_status` | `lv_status` |
+| `lvai_convert_vi_to_aixml` | `vi_to_aixml` |
+| `lvai_convert_aixml_to_vi`, `lvai_generate_vi` | `generate_vi` |
+| `lvai_validate_aixml`, `lvai_check_aixml` | `lint_aixml` |
+| `lvai_exec_state`, `lvai_error_list` | `check_vi` |
+| `lvai_run_vi_and_read_values` | `run_vi` |
+| `lvai_vi_terminals`, `lvai_connector_pane` | `vi_terminals` |
+| `lvai_example_index`, `lvai_palette_index` | `find_examples`, `find_vilib`, `node_usage` |
+| `lvai_aixml_reference` | `aixml_reference` |
+| `lvai_describe_project` | `describe_project` |
+| Classes, interfaces, `.lvlib`, DQMH, Caraya, LUnit, VI Tester, icons, Word | **not yet available** |
+
+---
+
+## 5. LabVIEW Community Edition
+
+All of this was developed and tested with **LabVIEW 2026 Community Edition (64-bit) for
+Linux**, version 26.3.1, package `ni-labview-2026-community`. In that package,
+`/usr/local/natinst/LabVIEW-2026-64/labview` is a symlink to `labviewcommunity`.
+
+* **Community is free for non-commercial use only.** Commercial use needs a
+  Professional licence; the server works the same way with it.
+* LabVIEWCLI (`ni-labview-command-line-interface`) works with Community, including
+  headless mode (`-Headless`).
+* **VI Server** and **VI Scripting** work in Community. Enable them in
+  `~/natinst/.config/LabVIEW-2026/labview.conf`:
+  ```ini
+  server.tcp.enabled=True
+  server.tcp.access="+127.0.0.1:+localhost"
+  server.viscripting.showScriptingOperationsInEditor=True
+  ```
+* For a broken VI, Community adds the note *"The full development version of LabVIEW is
+  required to fix the errors"*. This is just a message: `check_vi` still returns the real
+  error list.
+
+## 6. Installation step by step
+
+**Requirements**
+
+* Linux x86_64. Tested on Linux Mint 22 (Ubuntu 24.04 base).
+* LabVIEW 2026 for Linux (Community or Professional), with Examples and LabVIEWCLI.
+* Python ≥ 3.10 with `venv`, plus `curl` and `unzip`.
+* Claude Code.
+
+```bash
+git clone https://github.com/jesusvillar79/labview-mcp-linux.git ~/labview-mcp-linux
+cd ~/labview-mcp-linux
+./setup.sh --register        # downloads the engine, creates .venv, builds helpers, registers the MCP server
+claude mcp list              # should show: labview-linux ... ✔ Connected
+```
+
+Then open a new Claude Code session. If you had Zühlke's plugin installed, disable it to
+avoid its start-up error:
+
+```bash
+claude plugin disable labview-mcp@zuehlke-labview
+```
+
+## 7. Usage examples
+
+Ask Claude in your own words:
+
+* *"Create a VI that sums an array and counts how many elements exceed a threshold."*
+  Claude writes the AIXML, then runs `lint_aixml`, `generate_vi` and `run_vi`, and
+  checks the result.
+* *"Explain what `~/Documents/LabVIEW/my_vi.vi` does."* This uses `vi_to_aixml`.
+* *"Why is this VI broken?"* This uses `check_vi`.
+
+`run_vi` input format:
+
+* Scalars, booleans, paths and enums: as text.
+* Arrays and clusters: as LabVIEW XML, **without** an `<LvVariant>` wrapper. For example:
+
+```xml
+<Array><Name>Values</Name><Dimsize>2</Dimsize>
+  <DBL><Name></Name><Val>1</Val></DBL><DBL><Name></Name><Val>5</Val></DBL></Array>
+```
+
+## 8. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `-350004` or `-350050` | Wrong LabVIEWCLI call. See §4.2 |
+| Error 1031 when running a helper | `helpers/*.vi` are missing or stale. Run `.venv/bin/python build_helpers.py` |
+| Error 1105 or 1103 in `run_vi` | Wrong array or cluster format. See §7 |
+| `run_vi` times out | The VI does not finish on its own (a loop with no stop condition) |
+| VIs show up in your windowed LabVIEW | Your windowed LabVIEW already listens on 3363, so the tools use that instance. This is expected |
+| `get_flattened_data` | The system Python is being used instead of `.venv/bin/python` |
+
+## 9. Limitations
+
+* **Editing means regenerating.** The diagram layout and the icon are lost. A
+  `.bak-<date>` backup is always written. Use git.
+* There is no support yet for:
+  * LVOOP classes;
+  * `.lvlib`;
+  * DQMH;
+  * test frameworks, other than Unit Test Framework through `run_unit_tests`;
+  * icons;
+  * Word docs.
+
+  These can be added as new helper VIs in `build_helpers.py`, following the same pattern.
+* VI Server with `+*` access exposes LabVIEW to the network. Restrict it to localhost
+  (see §5).

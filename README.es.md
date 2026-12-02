@@ -1,0 +1,196 @@
+# labview-mcp-linux
+
+**El [labview-mcp](https://github.com/Zuehlke/labview-mcp) de Zühlke, funcionando en
+Linux con LabVIEW 2026 Community Edition.**
+
+Con él, Claude Code puede leer, crear, verificar y ejecutar VIs de LabVIEW en Linux.
+
+🇬🇧 [English version](README.md) · 📘 [Guía del port](docs/GUIA-CAMBIOS.md) ·
+📘 [Porting guide](docs/GUIDE.md)
+
+---
+
+## El mérito es de Zühlke
+
+Esto **no** es una herramienta nueva de IA para LabVIEW. Es la **demostración** de que
+una herramienta que ya existe también funciona en Linux.
+
+Casi todo el trabajo es de **[Zühlke Engineering](https://github.com/Zuehlke/labview-mcp)**,
+con licencia MIT:
+
+* el motor pylabview, que lee y compone VIs (VI ⇄ texto AIXML);
+* la investigación del formato AIXML;
+* los VIs auxiliares, las plantillas, el *lint* y la documentación.
+
+Su plugin solo funciona oficialmente en **Windows**: el servidor es un ejecutable .NET y
+se comunica con LabVIEW mediante un add-on gRPC de Windows.
+
+Este repositorio solo añade un **puente fino para Linux**:
+
+* son **≈ 800 líneas** de Python y shell;
+* usa **sin modificar** el motor de Zühlke, que tiene **≈ 57 000 líneas** de Python;
+* cambia la capa exclusiva de Windows por `LabVIEWCLI`, la herramienta de línea de
+  comandos de NI;
+* demuestra que funciona en **Linux con LabVIEW 2026 Community Edition**.
+
+| | Autor |
+|---|---|
+| Motor pylabview (`vi2aixml`, `aixml2vi`), catálogo de *parts*, documentación AIXML, plantillas y *lint* | **Zühlke** (basado en [mefistotelis/pylabview](https://github.com/mefistotelis/pylabview)) |
+| VIs auxiliares originales `lvai_run_and_read_typed` y `lvai_exec_state` | **Zühlke** |
+| Servidor MCP para Linux, puente con LabVIEWCLI, adaptación de los auxiliares a `RunVI` e instalador | este repositorio |
+
+El motor **no se redistribuye aquí**. `setup.sh` lo descarga del release oficial de
+Zühlke, fijado en la versión v3.3.6. Si Zühlke publica soporte oficial para Linux, usa
+el suyo.
+
+Este proyecto no está afiliado a Zühlke ni a NI. LabVIEW es una marca de National
+Instruments (Emerson).
+
+---
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>19 herramientas"]
+
+    subgraph Z["Zühlke labview-mcp v3.3.6 - sin cambios, MIT"]
+        E["motor pylabview<br/>vi2aixml / aixml2vi"]
+        D["referencia AIXML,<br/>plantillas, lint"]
+    end
+
+    subgraph B["Este repositorio - puente Linux"]
+        L["lvenv.py<br/>llamadas a LabVIEWCLI"]
+        H["helpers/*.vi<br/>auxiliares para RunVI"]
+    end
+
+    S -- "solo texto, sin LabVIEW" --> E
+    S --> D
+    S -- "verificar / ejecutar / compilar" --> L
+    L -- "VI Server :3363 (localhost)" --> LV["LabVIEW 2026 Community<br/>sin ventana, Linux"]
+    LV -- "llama" --> H
+    H -- "asigna entradas, ejecuta, lee indicadores" --> VI["tu VI"]
+```
+
+Qué pasa cuando Claude ejecuta un VI:
+
+```mermaid
+sequenceDiagram
+    participant C as Claude
+    participant S as server.py
+    participant CLI as LabVIEWCLI
+    participant LV as LabVIEW (sin ventana)
+    participant H as mcp_run_and_read.vi
+    participant V as tu VI
+
+    C->>S: run_vi(ruta, {"a": "40", "b": "2"})
+    S->>CLI: RunVI del auxiliar, Inputs = [ruta, nombres, valores]
+    CLI->>LV: VI Server :3363 (arranca LabVIEW la primera vez)
+    LV->>H: llamada por referencia (conector 4815)
+    H->>V: asigna controles por nombre y ejecuta
+    V-->>H: valores de los indicadores
+    H-->>CLI: Output = XML de valores + XML de error, Return Code
+    CLI-->>S: salida (a un archivo, no a una tubería)
+    S-->>C: {"ok": true, "values": {"a+b": 42.0}}
+```
+
+Cómo crea Claude un VI nuevo:
+
+```mermaid
+flowchart TD
+    A["Claude escribe el AIXML"] --> B{"lint_aixml"}
+    B -- "avisos" --> A
+    B -- "ok" --> G["generate_vi<br/>compositor de Zühlke, aixml2vi"]
+    G --> K["copia .bak-fecha<br/>si el VI ya existía"]
+    K --> X{"check_vi<br/>mcp_exec_state.vi"}
+    X -- "roto: lista de errores" --> A
+    X -- "ejecutable" --> R["run_vi<br/>verifica el resultado"]
+```
+
+## Instalación rápida
+
+Requisitos:
+
+* Linux x86_64. Se probó en Linux Mint 22, que está basado en Ubuntu 24.04.
+* LabVIEW 2026 para Linux, Community o Professional, con los ejemplos y el paquete
+  `ni-labview-command-line-interface`.
+* Python ≥ 3.10, `curl` y `unzip`.
+* Claude Code.
+
+```bash
+git clone https://github.com/jesusvillar79/labview-mcp-linux.git ~/labview-mcp-linux
+cd ~/labview-mcp-linux
+./setup.sh --register    # descarga el motor, crea .venv, genera helpers y registra el MCP
+claude mcp list          # labview-linux ... ✔ Connected
+```
+
+Activa VI Server y VI Scripting en `~/natinst/.config/LabVIEW-2026/labview.conf`:
+
+```ini
+server.tcp.enabled=True
+server.tcp.access="+127.0.0.1:+localhost"
+server.viscripting.showScriptingOperationsInEditor=True
+```
+
+Si tienes instalado el plugin de Zühlke en Linux, desactívalo: su servidor de Windows no
+puede arrancar en Linux.
+
+```bash
+claude plugin disable labview-mcp@zuehlke-labview
+```
+
+## Herramientas
+
+| Herramienta | Qué hace | ¿LabVIEW? |
+|---|---|---|
+| `lv_status` | Muestra el estado del entorno | no |
+| `vi_to_aixml` | Convierte un VI en texto AIXML | no |
+| `vi_terminals` | Lista las entradas y salidas del VI y su posición en el conector | no |
+| `lint_aixml` | Revisa el AIXML antes de componer el VI | no |
+| `generate_vi` | Convierte el AIXML en `.vi`, guarda una copia `.bak-<fecha>` y verifica el resultado | sí |
+| `check_vi` | Dice si el VI es ejecutable y qué errores tiene | sí |
+| `run_vi` | Ejecuta el VI con las entradas indicadas y devuelve los indicadores | sí |
+| `find_examples`, `find_vilib` | Busca ejemplos de NI y VIs de `vi.lib` | no |
+| `node_usage`, `warm_example_cache` | Da los nombres exactos de los terminales a partir de los ejemplos de NI | no |
+| `list_skeletons`, `get_skeleton` | Plantillas AIXML probadas (de Zühlke) | no |
+| `aixml_reference` | Referencia del formato AIXML, por secciones (de Zühlke) | no |
+| `describe_project` | Muestra el contenido de un `.lvproj` | no |
+| `mass_compile` | Compila una carpeta | sí |
+| `run_vi_analyzer` | Ejecuta VI Analyzer, si está instalado | sí |
+| `run_unit_tests` | Ejecuta las pruebas de Unit Test Framework y genera un informe JUnit | sí |
+| `close_labview` | Cierra el LabVIEW sin ventana | sí |
+
+## LabVIEW Community Edition
+
+Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**, versión
+26.3.1. En ese paquete, `labview` es un enlace a `labviewcommunity`.
+
+* LabVIEWCLI, el modo sin ventana, VI Server y VI Scripting funcionan en Community.
+* Community es gratuita **solo para uso no comercial**. Con una licencia Professional
+  todo funciona igual.
+* Si un VI tiene errores, Community añade el aviso *"The full development version of
+  LabVIEW is required to fix the errors"*. Es solo un aviso: `check_vi` devuelve igual
+  la lista real de errores.
+
+## Limitaciones respecto al plugin de Windows
+
+* **Editar un VI es regenerarlo:** se pierde la disposición del diagrama y puede
+  perderse el icono. Siempre se guarda una copia `.bak-<fecha>`; conviene usar git.
+* Todavía **no hay** herramientas para:
+  * clases e interfaces LVOOP;
+  * librerías `.lvlib`;
+  * DQMH;
+  * pruebas con Caraya, LUnit o VI Tester;
+  * iconos;
+  * documentación en Word.
+
+  En Windows, los 7 agentes de Zühlke cubren todo eso. Aquí se pueden añadir con más VIs
+  auxiliares, siguiendo el patrón de `build_helpers.py`.
+* `run_vi` necesita que el VI termine solo.
+* Si ya tienes LabVIEW abierto con ventana, también escucha en el puerto 3363 y las
+  herramientas usarán esa instancia.
+
+## Licencia
+
+MIT; ver [LICENSE](LICENSE). Las partes de Zühlke tienen su propia licencia MIT; ver
+[vendor/LICENSE-labview-mcp](vendor/LICENSE-labview-mcp).
