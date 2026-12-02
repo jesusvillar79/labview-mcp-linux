@@ -1,0 +1,10 @@
+# Motor de Zühlke: lo descarga setup.sh (no se redistribuye aquí)
+/engine/
+# Entorno Python
+/.venv/
+__pycache__/
+*.pyc
+# Generados por build_helpers.py
+/helpers/*.vi
+# Copias de seguridad de generate_vi
+*.bak-*

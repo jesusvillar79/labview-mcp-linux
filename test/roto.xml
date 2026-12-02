@@ -1,0 +1,5 @@
+<VI _name="roto.vi" description="Deliberately broken: Add has an unwired input.">
+  <Control _name="a" outputs="value:4201.value" type="double" uid="4201" uid_parent="root" value="0"/>
+  <Node _name="Add" inputs="x:4201.value,y:" outputs="x+y:4202.x+y" uid="4202" uid_parent="root"/>
+  <Indicator _name="r" inputs="value:4202.x+y" type="double" uid="4203" uid_parent="root" value="0"/>
+</VI>

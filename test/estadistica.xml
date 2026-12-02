@@ -1,0 +1,25 @@
+<VI _name="estadistica.vi" description="Sums the elements of an array and counts how many exceed a threshold.">
+  <FreeLabel comment="One iteration per array element" uid="4200" uid_parent="root"/>
+  <Control _name="Values" conIdx="1" connection="required" outputs="value:4201.value" type="array{double}" uid="4201" uid_parent="root" value="[]"/>
+  <Control _name="Threshold" conIdx="2" connection="recommended" outputs="value:4202.value" type="double" uid="4202" uid_parent="root" value="0"/>
+  <Constant _name="zero" outputs="value:4203.value" type="double" uid="4203" uid_parent="root" value="0"/>
+  <Constant _name="zero count" outputs="value:4204.value" type="int32" uid="4204" uid_parent="root" value="0"/>
+  <Structure _name="For Loop" count="" maxin="" maxout="" uid="4210" uid_parent="root">
+    <Tunnel _id="In1" inputs="value:4201.value" mode="index" outputs="value:4211.elem" uid="4211" uid_parent="4210"/>
+    <Tunnel _id="In2" inputs="value:4202.value" outputs="value:4212.thr" uid="4212" uid_parent="4210"/>
+    <Node _name="Add" inputs="x:4221.sum_in,y:4211.elem" outputs="x+y:4213.sum_out" uid="4213" uid_parent="4210"/>
+    <Node _name="Greater?" inputs="x:4211.elem,y:4212.thr" outputs="x &gt; y?:4214.gt" uid="4214" uid_parent="4210"/>
+    <Node _name="Increment" inputs="x:4231.cnt_in" outputs="x+1:4215.inc" uid="4215" uid_parent="4210"/>
+    <Node _name="Select" inputs="t:4215.inc,s:4214.gt,f:4231.cnt_in" outputs="s? t\3Af:4216.cnt_out" uid="4216" uid_parent="4210"/>
+    <ShiftReg uid="4220" uid_parent="4210">
+      <Left inputs="value:4203.value" outputs="value:4221.sum_in" uid="4221" uid_parent="4220"/>
+      <Right inputs="value:4213.sum_out" outputs="value:4222.sum" uid="4222" uid_parent="4220"/>
+    </ShiftReg>
+    <ShiftReg uid="4230" uid_parent="4210">
+      <Left inputs="value:4204.value" outputs="value:4231.cnt_in" uid="4231" uid_parent="4230"/>
+      <Right inputs="value:4216.cnt_out" outputs="value:4232.count" uid="4232" uid_parent="4230"/>
+    </ShiftReg>
+  </Structure>
+  <Indicator _name="Sum" conIdx="5" connection="recommended" inputs="value:4222.sum" type="double" uid="4240" uid_parent="root" value="0"/>
+  <Indicator _name="Count Above" conIdx="6" connection="recommended" inputs="value:4232.count" type="int32" uid="4241" uid_parent="root" value="0"/>
+</VI>
