@@ -64,6 +64,10 @@ Tests of ordinary VIs / library members:
  Caraya: caraya_test_template -> generate_vi (search_dirs) -> create_caraya_runner ->
    run_caraya_tests. The verdict is the JUnit report, not error out (7002 = a test failed).
  Then break one case on purpose and check it fails: a green run alone proves nothing.
+Word documentation: document_labview(target .lvlib/.lvclass/.lvproj/folder, language en|es|de).
+ Document language is English unless the user asked for another. If withoutDescription is
+ not empty, write 1-2 neutral sentences per VI from its name and terminals and call again
+ with descriptions={name: text} (and target_description); they are marked as derived.
 LabVIEW runs headless on VI Server port 3363 (localhost); if the user's GUI LabVIEW is open,
 the tools use that instance instead.
 """
@@ -1650,6 +1654,188 @@ def run_unit_tests(lvproj_path: str, junit_path: str = "") -> str:
                                              "-JUnitReportPath", jp], timeout=3600)
     rep = open(jp, errors="replace").read()[:30000] if os.path.exists(jp) else ""
     return "rc=%d\n%s\n--- JUnit ---\n%s" % (rc, lvenv.cli_operation_output(txt) or txt[-3000:], rep)
+
+
+# ------------------------------------------------------------------ documentación Word
+DOC_GENERATOR = os.path.join(lvenv.HERE, "engine", "scripts", "generate_labview_doc.py")
+
+
+def _print_vi_images(vis, img_dir):
+    """Icono + panel de conectores de cada VI con Print.VI To HTML (una sola llamada a
+    LabVIEW). Pone vi["conpane"] en los que salieron; devuelve (impresos, fallidos, nota)."""
+    os.makedirs(img_dir, exist_ok=True)
+    stems = ["%03d" % (i + 1) for i in range(len(vis))]
+    res, txt = _call("lvmcp_print_docs", {
+        "Image Directory": img_dir,
+        "VI Paths": [v["path"] for v in vis],
+        "HTML Paths": [os.path.join(img_dir, st + ".html") for st in stems]},
+        timeout=max(300, 20 * len(vis)))
+    if res is None:
+        return 0, [v["name"] for v in vis], "LabVIEW no pudo imprimir los VIs: " + \
+            (lvenv.cli_operation_output(txt) or txt[-300:]).strip()
+    codes = res.get("Codes") or []
+    ok, failed = 0, []
+    for i, (v, st) in enumerate(zip(vis, stems)):
+        png = os.path.join(img_dir, st + "c.png")
+        if os.path.exists(png):
+            v["conpane"] = png
+            ok += 1
+        else:
+            code = codes[i] if i < len(codes) else None
+            failed.append("%s (error %s)" % (v["name"], code))
+    return ok, failed, ""
+
+
+@mcp.tool()
+def document_labview(target_path: str, output_docx: str = "", language: str = "en",
+                     title: str = "", descriptions: dict | None = None,
+                     target_description: str = "", include_images: bool = True,
+                     pdf: bool = False) -> str:
+    """Genera la documentación Word (.docx) de una librería .lvlib, clase .lvclass, proyecto
+    .lvproj o carpeta: título y descripción, índice, diagrama de estructura (carpetas con su
+    ámbito, VIs, clases), diagrama UML de clases si hay clases, y una sección por VI PÚBLICO
+    (icono + panel de conectores dibujados por LabVIEW, descripción, tabla de terminales).
+    Los no públicos solo se listan en el anexo. No modifica el código documentado.
+    language: en (por defecto), es o de. output_docx: por defecto junto al objetivo,
+    <Nombre>_Documentation.docx (se sobrescribe).
+    Primera pasada sin descriptions; la respuesta lista withoutDescription. Para rellenarlas,
+    deduce 1-2 frases por VI de sus terminales y nombre, y vuelve a llamar con
+    descriptions={"Nombre.vi": "texto"} (y target_description si la librería no tiene): el
+    documento las marca como deducidas.
+    include_images=false: sin LabVIEW (solo estructura, UML y terminales).
+    pdf=true: además un .pdf al lado, exportado con LibreOffice con el índice ya actualizado
+    (en el .docx el índice lo actualiza Word al abrirlo, o LibreOffice con Actualizar todo)."""
+    t0 = time.time()
+    import lvdoc
+    tp = _abs(target_path).rstrip("/")
+    if not os.path.exists(tp):
+        return json.dumps({"ok": False, "error": "no existe " + tp}, ensure_ascii=False)
+    language = (language or "en").lower()
+    if language not in ("en", "es", "de"):
+        return json.dumps({"ok": False, "error": "language: en, es o de"})
+    if not os.path.exists(DOC_GENERATOR):
+        return json.dumps({"ok": False, "error": "falta el generador de Zühlke "
+                           "(engine/scripts/generate_labview_doc.py): ejecuta ./setup.sh"},
+                          ensure_ascii=False)
+    browser = lvdoc.find_browser()
+    if not browser:
+        return json.dumps({"ok": False, "error": "hace falta Google Chrome o Chromium para "
+                           "dibujar los diagramas (no se encontró ninguno en el PATH)"},
+                          ensure_ascii=False)
+    ext = os.path.splitext(tp)[1].lower()
+    if not os.path.isdir(tp) and ext not in (".lvlib", ".lvclass", ".lvproj"):
+        return json.dumps({"ok": False, "error": "objetivo: .lvlib, .lvclass, .lvproj o "
+                           "una carpeta"}, ensure_ascii=False)
+
+    def export(p):
+        return _export(p, use_cache=bool(lvenv.LV_ROOT and p.startswith(lvenv.LV_ROOT)))
+
+    col, structure = lvdoc.collect(
+        tp, export, lvenv.LV_ROOT,
+        {"en": "no error", "es": "sin error", "de": "kein Fehler"}[language],
+        lvclass.vi_owning_library)
+    t_read = time.time() - t0
+    info = lvdoc.target_info(tp)
+    if target_description:
+        info["description"] = target_description
+    derived = []
+    for v in col.vis:
+        d = (descriptions or {}).get(v["name"]) or (descriptions or {}).get(v["qualified_name"])
+        if d:
+            v["description"] = d
+            v["description_derived"] = True
+            derived.append(v["name"])
+    # nombres repetidos (Export.vi en varias clases): el título lleva la clase o librería dueña
+    seen = {}
+    for v in col.vis:
+        seen[v["name"]] = seen.get(v["name"], 0) + 1
+    for v in col.vis:
+        if seen[v["name"]] > 1:
+            parts = v["qualified_name"].split(":")
+            if len(parts) > 1:
+                v["name"] = parts[-2] + ":" + parts[-1]
+    notes, img_failed, printed = [], [], 0
+    work = os.path.join(lvenv.WORK, "lvdoc-%d" % os.getpid())
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    if include_images and col.vis:
+        printed, img_failed, note = _print_vi_images(col.vis, os.path.join(work, "img"))
+        if note:
+            notes.append(note)
+    elif not include_images:
+        notes.append({"en": "Icons and connector panes were not requested (no LabVIEW).",
+                      "es": "No se pidieron iconos ni paneles de conectores (sin LabVIEW).",
+                      "de": "Icons und Connector Panes wurden nicht angefordert."}[language])
+    base = os.path.splitext(os.path.basename(tp))[0]
+    data = {
+        "title": title or base,
+        "language": language,
+        "generated": lvdoc.today(),
+        "target": info,
+        "structure": structure,
+        "classes": col.classes,
+        "vis": col.vis,
+        "non_public": col.non_public,
+        "unreadable": col.unreadable,
+        "missing_files": col.missing,
+        "notes": notes,
+    }
+    if language == "es":
+        data["labels"] = lvdoc.LABELS_ES
+    out = _abs(output_docx) if output_docx else lvdoc.default_output(tp, language)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    jp = os.path.join(work, "data.json")
+    with open(jp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    r = subprocess.run([lvenv.VENV_PY, "-I", DOC_GENERATOR, jp, out,
+                        "--structure-out", os.path.join(work, "structure.png"),
+                        "--uml-out", os.path.join(work, "uml.png"), "--browser", browser],
+                       capture_output=True, text=True, timeout=600)
+    lines = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()]
+    ok = r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0
+    small = []
+    for ln in lines:
+        m = re.match(r"\[\S+\]\s+(structure|uml)\s*:.*shown at (\d+)%", ln)
+        if m and int(m.group(2)) < 35:
+            small.append("%s diagram shown at %s%%: too small to read on paper; document the "
+                         "sub-libraries or classes separately" % (m.group(1), m.group(2)))
+    pdf_out, pdf_msg = None, ""
+    if ok and pdf:
+        pdf_out = os.path.splitext(out)[0] + ".pdf"
+        if not shutil.which("soffice"):
+            pdf_out, pdf_msg = None, "no hay LibreOffice (soffice) para exportar el PDF"
+        else:
+            rp = subprocess.run(["/usr/bin/python3", "-I",
+                                 os.path.join(lvenv.HERE, "docx2pdf_lo.py"), out, pdf_out,
+                                 os.path.join(work, "lo")],
+                                capture_output=True, text=True, timeout=300)
+            pdf_msg = (rp.stdout + rp.stderr).strip()[-400:]
+            if rp.returncode != 0 or not os.path.exists(pdf_out):
+                pdf_out = None
+    if ok:
+        shutil.rmtree(work, ignore_errors=True)
+    return json.dumps({
+        "ok": ok,
+        "docx": out if ok else None,
+        "pdf": pdf_out,
+        "pdfLog": pdf_msg or None,
+        "generator": lines[-12:],
+        "publicVIs": len(col.vis),
+        "classes": [c["name"] for c in col.classes],
+        "nonPublic": len(col.non_public),
+        "connectorPanes": printed,
+        "imagesFailed": img_failed,
+        "withoutDescription": [v["name"] for v in col.vis if not v["description"]],
+        "targetWithoutDescription": not info.get("description"),
+        "derivedDescriptions": derived,
+        "unreadable": col.unreadable,
+        "missingFiles": col.missing,
+        "notes": notes,
+        "warnings": small,
+        "workDir": None if ok else work,
+        "seconds": round(time.time() - t0, 1),
+        "secondsReadingVIs": round(t_read, 1),
+    }, ensure_ascii=False, indent=1)
 
 
 @mcp.tool()

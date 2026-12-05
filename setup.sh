@@ -13,6 +13,7 @@ ENGINE="$HERE/engine"
 
 echo "==> Motor pylabview de Zühlke labview-mcp ${ZUEHLKE_VERSION}"
 if [[ -f "$ENGINE/scripts/aixml-pylabview/aixml2vi.py" && -d "$ENGINE/helpers-src" \
+      && -f "$ENGINE/scripts/generate_labview_doc.py" \
       && "${1:-}" != "--force-engine" ]]; then
     echo "    ya existe en engine/ (usa --force-engine para descargarlo otra vez)"
 else
@@ -45,6 +46,8 @@ else
     sed -i 's/\r$//' "$ENGINE"/helpers-src/*.xml
     # Lector del private data de un .lvclass, sin LabVIEW
     cp "$BIN/scripts/pylv-class-privatedata.py" "$ENGINE/scripts/"
+    # Generador de la documentación Word (python-docx + Chrome sin ventana para los diagramas)
+    cp "$BIN/scripts/generate_labview_doc.py" "$ENGINE/scripts/"
     find "$TMP/zip" -maxdepth 2 -name LICENSE -exec cp {} "$HERE/vendor/LICENSE-labview-mcp" \; || true
     echo "    instalado en engine/"
 fi

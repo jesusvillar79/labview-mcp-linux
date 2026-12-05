@@ -8,7 +8,7 @@ Guía y resumen de los cambios: de **Zühlke labview-mcp**, que solo funciona en
 > **El mérito es de Zühlke.** El motor que entiende los VIs, el formato AIXML, los VIs
 > auxiliares y la documentación son trabajo de
 > [Zühlke labview-mcp](https://github.com/Zuehlke/labview-mcp) (MIT). Esta guía explica
-> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 2 600 líneas propias frente a
+> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 3 400 líneas propias frente a
 > unas 57 000 de Zühlke, que se usan sin modificar.
 
 ---
@@ -140,7 +140,7 @@ Con eso se obtienen:
 
 * SDK `mcp` 2.3. En la versión 2 `FastMCP` pasó a llamarse
   `from mcp.server.mcpserver import MCPServer`.
-* Tiene 39 herramientas (19 al principio, 8 más en la fase 1, §4.6, y 12 en la fase 2, §4.7), que se agrupan así:
+* Tiene 40 herramientas (19 al principio, 8 más en la fase 1, §4.6, 12 en la fase 2, §4.7, y 1 en la fase 3, §4.8), que se agrupan así:
   * Las de texto (AIXML, *lint*, plantillas y referencia) funcionan sin LabVIEW.
   * Las de ejecución (`generate_vi`, `check_vi`, `run_vi` y `mass_compile`) usan LabVIEW.
   * También hay herramientas de búsqueda: ejemplos, `vi.lib` y una caché de ejemplos
@@ -175,7 +175,8 @@ Con eso se obtienen:
 | `lvai_move_to_folder` (en una librería) | `move_to_library_folder` |
 | `lvai_lunit_add_test_method`, `lvai_run_lunit_tests` | `add_lunit_test_methods`, `run_lunit_tests` (y `create_lunit_test_class`, `lunit_method_template`) |
 | `lvai_generate_caraya_test_runner`, `lvai_run_caraya_tests` | `create_caraya_runner`, `run_caraya_tests` (y `caraya_test_template`) |
-| DQMH, VI Tester, métodos de clase (y las pruebas que los necesitan), Word | **No disponible todavía** |
+| Agente `labview-doc-generator` (documentación Word) | `document_labview` (todo el agente en una herramienta) |
+| DQMH, VI Tester, métodos de clase (y las pruebas que los necesitan) | **No disponible todavía** |
 
 
 ### 4.6 Fase 1: adaptador general, iconos, VIs que no terminan y clases LVOOP
@@ -300,7 +301,7 @@ Medido en LabVIEW 2026 Community para Linux, desde una carpeta vacía:
 | `add_to_library`: un VI como **privado**, en una carpeta nueva | 15 s |
 | `move_to_library_folder` | 12 s |
 | `remove_from_library` (el VI privado; su carpeta, ya vacía, también se quita) | 12 s |
-| `create_lunit_test_class` | 13 s |
+| `create_lunit_test_class` | 9 s |
 | `add_lunit_test_methods`: dos métodos, uno llama a un miembro de librería | 28 s |
 | `run_lunit_tests`: `tests 2, failures 0` | 10 s |
 | VI de prueba Caraya con dos casos (`generate_vi`) | 8 s |
@@ -311,6 +312,65 @@ Medido en LabVIEW 2026 Community para Linux, desde una carpeta vacía:
 Después se rompieron las dos suites a propósito: LUnit informó `Expected: 39, Actual: 38` en el
 caso roto, Caraya nombró el caso que falló por su etiqueta, y las dos volvieron a verde al
 restaurarlas.
+
+### 4.8 Fase 3: documentación Word
+
+En Windows, el plugin de Zühlke documenta el código con un **agente** (`labview-doc-generator`):
+Claude sigue una receta larga, llama a una herramienta por VI, escribe un JSON de datos y
+ejecuta el generador en Python de Zühlke, `generate_labview_doc.py`, que arma el `.docx` con
+`python-docx`. Aquí toda la receta es una sola herramienta, `document_labview`, porque el
+servidor ya es Python:
+
+```mermaid
+flowchart LR
+    T[".lvlib / .lvclass /<br/>.lvproj / carpeta"] --> P["lvdoc.py<br/>estructura, ámbito,<br/>clases, padres"]
+    P --> X["vi2aixml (pylabview)<br/>descripciones, terminales,<br/>despacho dinámico<br/>en paralelo, sin LabVIEW"]
+    P --> I["lvmcp_print_docs.vi<br/>Print.VI To HTML<br/>una llamada a LabVIEW"]
+    X --> J["JSON de datos"]
+    I -- "PNG del panel de conectores + icono" --> J
+    J --> G["generate_labview_doc.py<br/>(Zühlke, sin cambios)"]
+    G -- "diagramas: SVG a PNG" --> C["Chrome / Chromium<br/>sin ventana"]
+    G --> D[".docx"]
+    D -. "pdf=true" .-> L["LibreOffice (UNO)<br/>índice actualizado, .pdf"]
+```
+
+| Paso | Zühlke (agente en Windows) | Aquí |
+|---|---|---|
+| Estructura y ámbito de acceso | El agente lee el XML | `lvdoc.py` con las mismas reglas: el ámbito propio de un elemento manda sobre el de su carpeta; los miembros de clase usan `NI.ClassItem.MethodScope`; un miembro de una librería o clase no pública no es público |
+| Padres | Bloque `Parent Libraries` o `ParentClassLinkInfo` decodificado | Igual; un padre fuera del objetivo se dibuja como clase externa |
+| Descripciones, terminales | `lvai_convert_vi_to_aixml`, una llamada por VI | `vi2aixml` sin LabVIEW, **8 VIs en paralelo**; el despacho dinámico sale de `connection="dynamic"` |
+| Icono y panel de conectores | `lvdoc_print.vi` de Zühlke (método `Print.VI To HTML`), una ejecución por VI | Auxiliar propio `helpers-src/lvmcp_print_docs.xml`: el mismo método en un bucle For, **todos los VIs en una llamada a LabVIEW** |
+| Descripciones que faltan | Las escribe el agente | La herramienta las lista (`withoutDescription`); Claude las escribe y vuelve a llamar con `descriptions`, y quedan marcadas como deducidas |
+| Diagramas | Edge o Chrome en Windows | Chrome o Chromium en Linux (`--browser`), buscados en el `PATH` |
+| Idiomas | `en`, `de` | `en`, `de` y **`es`** (las etiquetas en español se pasan en `labels`) |
+| PDF | – | `pdf=true`: LibreOffice sin ventana, con su propio perfil, actualiza el índice y exporta un PDF |
+
+Lo que se encontró:
+
+* **`Print.VI To HTML` funciona en Linux** con LabVIEW sin ventana: `<nombre>c.png` es el
+  panel de conectores con el icono dentro y los nombres de los terminales alrededor.
+* El texto estándar de NI en `error in` / `error out` (con etiquetas `<B>`) es igual en todos
+  los VIs; se quita de la tabla de terminales. Las demás etiquetas HTML se eliminan.
+* Un terminal de clase se exporta como `ref{UDClassInst}`, sin el nombre de la clase; en un
+  terminal de despacho se muestra la clase dueña.
+* Leer los VIs es lo lento (pylabview, de 1 a 4 s por VI); hacer 8 exportaciones a la vez es lo
+  que hace práctica una librería grande. LabVIEW imprime más o menos un VI por segundo.
+* El `.docx` lleva un campo de índice real de Word. Word lo rellena al abrir el archivo;
+  LibreOffice necesita *Herramientas > Actualizar > Actualizar todo*, o usa `pdf=true`.
+
+Medido en LabVIEW 2026 Community para Linux:
+
+| Objetivo | Resultado | Tiempo |
+|---|---|---|
+| `.lvproj` de demostración: una librería (2 VIs públicos, 1 privado) y dos clases con accessors, en español, con PDF | 6 páginas, 4 paneles de conectores, UML con el despacho dinámico en cursiva | 13 s |
+| Solo la librería, en inglés, con una descripción dada | marcada «(derived)» | 5 s |
+| Solo la clase hija, en alemán | el padre aparece como clase externa | 6 s |
+| La carpeta, `include_images=false` (sin LabVIEW) | encuentra la librería dentro de la carpeta | 2 s |
+| `Caraya.lvlib` de JKI en `vi.lib`: 214 VIs públicos, 179 no públicos, 34 clases, en inglés, con PDF | 100 páginas, 214 paneles de conectores, todos los títulos distintos (los nombres repetidos como `Export.vi` llevan su clase); aviso: UML al 13 %, estructura al 33 % | VIs leídos en 102 s (8 a la vez; unos 8 min uno por uno), LabVIEW imprime unos 6 min: unos 8 min en total |
+
+Una librería grande da un documento grande: el generador de Zühlke encoge los diagramas para
+que quepan en la página, y por debajo del 35 % la herramienta devuelve `warnings` sugiriendo
+documentar las sub-librerías o clases por separado.
 
 ---
 
@@ -367,6 +427,8 @@ Pídeselo a Claude con tus palabras:
 * «Explícame qué hace `~/Documents/LabVIEW/mi_vi.vi`». Usa
   `vi_to_aixml`.
 * «¿Por qué está roto este VI?». Usa `check_vi`.
+* «Documenta `Calc.lvlib` en español, con PDF». Usa `document_labview`, y una segunda
+  llamada con `descriptions` si a algunos VIs les falta la descripción.
 
 Formato de las entradas de `run_vi`:
 * Escalares, booleanos, paths y enums: como texto.
@@ -389,6 +451,8 @@ Formato de las entradas de `run_vi`:
 | `get_flattened_data` | Se está usando el Python del sistema y no `.venv/bin/python` |
 | La primera llamada después de `close_labview` tarda unos 70 s | Tras una sesión que ejecutó LUnit o Caraya, el siguiente LabVIEW sin ventana no contesta la primera vez (medido). `run_cli` lo cierra y reintenta una vez solo |
 | `-350001` "el LabVIEW sin ventana dejó de responder" | LabVIEWCLI arrancó un segundo LabVIEW porque el nuestro no contestaba. Se cerraron las instancias sin ventana; repite la llamada |
+| `document_labview`: "hace falta Google Chrome o Chromium" | Instala Chrome o Chromium; los diagramas los dibuja un navegador sin ventana |
+| `document_labview`: el índice sale vacío | Es normal en LibreOffice: *Herramientas > Actualizar > Actualizar todo*, o usa `pdf=true`. Word lo rellena al abrir |
 | Un método de prueba o la clase dicen "Refers to a broken LabVIEW class" | Se recompuso un VI miembro fuera de `add_lunit_test_methods`. Vuelve a ejecutar `add_lunit_test_methods` para ese método |
 
 ## 9. Limitaciones
@@ -400,8 +464,7 @@ Formato de las entradas de `run_vi`:
   * DQMH;
   * VIs miembro con terminales de clase (métodos, overrides) y, por tanto, pruebas LUnit o
     Caraya de accessors de clases (la ruta de Zühlke con *placeholders* y *swap*);
-  * VI Tester;
-  * documentación Word.
+  * VI Tester.
 * `add_to_library` no re-enlaza los VIs de fuera de la librería que llaman a lo que se metió;
   ábrelos y guárdalos después.
 

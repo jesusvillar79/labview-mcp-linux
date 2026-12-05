@@ -70,14 +70,17 @@ GENERIC = [
     # LUnit
     "lvlu_add_test_method",
     "lvlu_run_tests",
+    # documentación Word (propio, en helpers-src/): imprime VIs a HTML para sacar sus imágenes
+    "lvmcp_print_docs",
 ]
 
 ERR_TYPE = "cluster{bool.status,int32.code,string.source}"
 
 
 def helper_source(name):
-    """AIXML original: engine/helpers-src (lo descarga setup.sh) o vendor/."""
-    for d in (os.path.join(HERE, "engine", "helpers-src"), VENDOR):
+    """AIXML original: engine/helpers-src (lo descarga setup.sh), vendor/ o helpers-src/
+    (auxiliares propios de este proyecto)."""
+    for d in (os.path.join(HERE, "engine", "helpers-src"), VENDOR, os.path.join(HERE, "helpers-src")):
         p = os.path.join(d, name)
         if os.path.exists(p):
             return p

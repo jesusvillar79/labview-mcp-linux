@@ -1,0 +1,21 @@
+<VI _name="lvmcp_print_docs.vi" description="Prints many VIs to HTML with LabVIEW's documentation printer (VI method Print.VI To HTML, format Complete), one VI per iteration. The images (&lt;stem&gt;c.png = connector pane with the icon, p = panel, d = diagram) land in Image Directory, named after each HTML file. Codes holds the error code of each VI (0 = printed). Based on Zühlke's lvdoc_print.xml.">
+  <Control _name="Image Directory" outputs="value:4200.value" type="string" uid="4200" uid_parent="root" value=""/>
+  <Control _name="VI Paths" outputs="value:4201.value" type="array{string}" uid="4201" uid_parent="root" value="[]"/>
+  <Control _name="HTML Paths" outputs="value:4202.value" type="array{string}" uid="4202" uid_parent="root" value="[]"/>
+  <Node _name="String To Path" inputs="string:4200.value" outputs="path:4203.path" uid="4203" uid_parent="root"/>
+  <Constant _name="Format" outputs="value:4204.value" type="uint16{Custom,Standard,Using Panel,Using SubVI,Complete}" uid="4204" uid_parent="root" value="4"/>
+  <Structure _name="For Loop" count="" maxin="" maxout="" uid="4210" uid_parent="root" label="One VI per iteration">
+    <Tunnel _id="In1" inputs="value:4201.value" mode="index" outputs="value:4211.value" uid="4211" uid_parent="4210"/>
+    <Tunnel _id="In2" inputs="value:4202.value" mode="index" outputs="value:4212.value" uid="4212" uid_parent="4210"/>
+    <Tunnel _id="In3" inputs="value:4203.path" outputs="value:4213.value" uid="4213" uid_parent="4210"/>
+    <Tunnel _id="In4" inputs="value:4204.value" outputs="value:4214.value" uid="4214" uid_parent="4210"/>
+    <Node _name="String To Path" inputs="string:4211.value" outputs="path:4215.path" uid="4215" uid_parent="4210"/>
+    <Node _name="String To Path" inputs="string:4212.value" outputs="path:4216.path" uid="4216" uid_parent="4210"/>
+    <Node _name="Open VI Reference" inputs="vi path:4215.path" outputs="vi reference:4217.vi reference,error out:4217.error out" uid="4217" uid_parent="4210"/>
+    <Node _name="Invoke Node" target="Print.VI To HTML" type="{LV.VI}" inputs="reference:4217.vi reference,error in (no error):4217.error out,HTML File Path:4216.path,Format:4214.value,Image Directory:4213.value" outputs="reference out:4218.reference out,error out:4218.error out" uid="4218" uid_parent="4210"/>
+    <Node _name="Close Reference" inputs="reference:4218.reference out,error in (no error):4218.error out" outputs="error out:4219.error out" uid="4219" uid_parent="4210"/>
+    <Node _name="Unbundle By Name" fields="code" inputs="input cluster:4219.error out" outputs="code:4220.code" uid="4220" uid_parent="4210"/>
+    <Tunnel _id="Out1" inputs="value:4220.code" mode="index" outputs="value:4221.value" uid="4221" uid_parent="4210"/>
+  </Structure>
+  <Indicator _name="Codes" inputs="value:4221.value" type="array{int32}" uid="4222" uid_parent="root" value="[]"/>
+</VI>
