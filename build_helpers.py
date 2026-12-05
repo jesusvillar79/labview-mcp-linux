@@ -76,6 +76,36 @@ GENERIC = [
 
 ERR_TYPE = "cluster{bool.status,int32.code,string.source}"
 
+# DQMH 7.x (Delacor): envoltorios de Zühlke que llaman a los VIs de scripting de Delacor como
+# subVIs. Solo se generan si DQMH está instalado (LabVIEW/project/Delacor/DQMH): el composer
+# resuelve esas llamadas buscando ahí. Los SUB se componen TAL CUAL (otros envoltorios los
+# llaman por nombre con su propio conector); los GENERIC pasan por el adaptador.
+DQMH_SUB = [
+    "lvdqmh_close_modules_dqmh7",
+    "lvdqmh_pick_event_dqmh7",
+    "lvdqmh_find_testers_dqmh7",
+    "lvbd_fill_unwired_inputs",
+    "lvbd_connect_by_names",
+    "lvbd_splice_by_names",
+]
+DQMH_GENERIC = [
+    "lvdqmh_new_module_dqmh7",
+    "lvdqmh_script_new_event_dqmh7",
+    "lvdqmh_remove_event_dqmh7",
+    "lvdqmh_rename_event_dqmh7",
+    "lvdqmh_remove_do_something_dqmh7",
+    "lvdqmh_dirty_members",
+    "lvdqmh_save_library",
+    "lvdqmh_wire_tester_event",
+    "lvdqmh_place_frame_handler",
+]
+
+
+def dqmh_dir():
+    from lvenv import LV_ROOT
+    d = os.path.join(LV_ROOT or "", "project", "Delacor", "DQMH")
+    return d if os.path.isdir(d) else None
+
 
 def helper_source(name):
     """AIXML original: engine/helpers-src (lo descarga setup.sh), vendor/ o helpers-src/
@@ -87,6 +117,78 @@ def helper_source(name):
     sys.exit("no se encuentra %s (ejecuta ./setup.sh --force-engine)" % name)
 
 
+def hoist_nested_controls(text):
+    """Sube al diagrama raíz los controles que están DENTRO de estructuras (los envoltorios de
+    Zühlke para DQMH los ponen en el marco de caso donde se usan: RunVIAsTopLevel los asigna
+    por nombre). RunVI solo ve el conector, así que el control se mueve a la raíz y su valor
+    entra por un túnel en cada nivel: en una Case Structure, un túnel en la estructura y uno
+    en CADA marco (sin conectar en los demás); en un bucle, un túnel simple. Dentro, el cable
+    conserva su nombre original, así que los nodos que lo usan no cambian."""
+    head, sep, tail = text.partition("</VI>")
+    root = ET.fromstring(head + sep)
+    by_uid = {el.get("uid"): el for el in root.iter() if el.get("uid")}
+    parent_of = {c: p for p in root.iter() for c in p}
+    nested = [el for el in root.iter("Control") if el.get("uid_parent") not in (None, "root")]
+    if not nested:
+        return text
+    uid = [30000]
+
+    def new_uid():
+        uid[0] += 1
+        return str(uid[0])
+
+    def next_in(struct):
+        ids = [int(t.get("_id")[2:]) for t in struct if t.tag == "Tunnel"
+               and (t.get("_id") or "").startswith("In") and t.get("_id")[2:].isdigit()]
+        return "In%d" % (max(ids) + 1 if ids else 1)
+
+    for ctl in nested:
+        wire_inner = re.match(r"value:(.+)", ctl.get("outputs")).group(1)
+        # cadena de contenedores desde la raíz hasta el del control
+        chain, el = [], by_uid[ctl.get("uid_parent")]
+        while el is not None and el is not root:
+            chain.append(el)
+            el = parent_of.get(el)
+        chain.reverse()
+        wire = "%s.hoist" % ctl.get("uid")
+        i = 0
+        while i < len(chain):
+            st = chain[i]
+            kind = st.get("_name", "")
+            if st.tag == "Structure" and kind == "Case Structure":
+                frame = chain[i + 1]
+                last = i + 1 == len(chain) - 1
+                tid = next_in(st)
+                out_w = wire_inner if last else "%s.h%d" % (ctl.get("uid"), i)
+                t = ET.Element("Tunnel", {"_id": tid, "inputs": "value:" + wire, "uid": new_uid(),
+                                          "uid_parent": st.get("uid")})
+                st.insert(0, t)
+                for fr in [c for c in st if c.tag == "CaseFrame"]:
+                    ft = ET.Element("Tunnel", {"_id": tid, "outputs": "value:" + (
+                        out_w if fr is frame else ""), "uid": new_uid(), "uid_parent": fr.get("uid")})
+                    fr.insert(0, ft)
+                wire = out_w
+                i += 2
+            elif st.tag == "Structure" and kind in ("For Loop", "While Loop"):
+                last = i == len(chain) - 1
+                tid = next_in(st)
+                out_w = wire_inner if last else "%s.h%d" % (ctl.get("uid"), i)
+                tu = new_uid()
+                st.insert(0, ET.Element("Tunnel", {"_id": tid, "inputs": "value:" + wire,
+                                                   "outputs": "value:" + out_w, "uid": tu,
+                                                   "uid_parent": st.get("uid")}))
+                wire = out_w
+                i += 1
+            else:
+                sys.exit("hoist: estructura no soportada %s %s" % (st.tag, kind))
+        parent_of[ctl].remove(ctl)
+        ctl.set("uid_parent", "root")
+        ctl.set("outputs", "value:%s.hoist" % ctl.get("uid"))
+        root.insert(0, ctl)
+    ET.indent(root, "  ")
+    return ET.tostring(root, encoding="unicode") + tail
+
+
 def adapt_generic(src_name):
     """Adapta un auxiliar de Zühlke al conector de RunVI (4815).
 
@@ -94,7 +196,8 @@ def adapt_generic(src_name):
     * "error in" -> constante sin error con el mismo cable;
     * cada indicador -> string tal cual, o Flatten To XML si es de otro tipo;
     Devuelve (xml, manifest) con los nombres de entradas y salidas en orden."""
-    lines = open(helper_source(src_name + ".xml"), encoding="utf-8").read().splitlines()
+    lines = hoist_nested_controls(open(helper_source(src_name + ".xml"),
+                                       encoding="utf-8").read()).splitlines()
     out, ins, outs = [], [], []
     for ln in lines:
         s = ln.strip()
@@ -278,16 +381,19 @@ def build_xml(spec):
     return "\n".join(out + new + ["</VI>", '<?lvmcp pane="4815"?>', ""])
 
 
-def compose(aixml_path, vi_path):
+def compose(aixml_path, vi_path, search=()):
     from lvenv import run_engine
-    return run_engine("aixml2vi.py", [aixml_path, vi_path])
+    extra = []
+    for d in search:
+        extra += ["--search", d]
+    return run_engine("aixml2vi.py", [aixml_path, vi_path] + extra, timeout=900)
 
 
-def _write_and_compose(vi, xml):
+def _write_and_compose(vi, xml, search=()):
     ET.fromstring(xml.split("<?lvmcp")[0])  # XML bien formado
     xp = os.path.join(HELPERS, vi.replace(".vi", ".xml"))
     open(xp, "w", encoding="utf-8").write(xml)
-    rc, so, se = compose(xp, os.path.join(HELPERS, vi))
+    rc, so, se = compose(xp, os.path.join(HELPERS, vi), search)
     print(vi, "rc=%d" % rc, (so + se).strip().splitlines()[-1:])
     if rc:
         print(se[-3000:])
@@ -307,6 +413,18 @@ def main():
         xml, manifest[name + ".vi"] = adapt_generic(name)
         if not only or name in only:
             _write_and_compose(name + ".vi", xml)
+    dq = dqmh_dir()
+    if dq is None:
+        print("DQMH no está instalado (LabVIEW/project/Delacor/DQMH): se omiten sus auxiliares")
+    else:
+        for name in DQMH_SUB:
+            if not only or name in only or "dqmh" in only:
+                _write_and_compose(name + ".vi", open(helper_source(name + ".xml"),
+                                                      encoding="utf-8").read(), [dq])
+        for name in DQMH_GENERIC:
+            xml, manifest[name + ".vi"] = adapt_generic(name)
+            if not only or name in only or "dqmh" in only:
+                _write_and_compose(name + ".vi", xml, [dq])
     with open(os.path.join(HELPERS, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1, ensure_ascii=False)
 

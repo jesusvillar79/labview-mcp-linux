@@ -23,6 +23,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lvenv  # noqa: E402
 import lvclass  # noqa: E402
+import lvdqmh  # noqa: E402
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
 HERE = lvenv.HERE
@@ -68,6 +69,12 @@ Word documentation: document_labview(target .lvlib/.lvclass/.lvproj/folder, lang
  Document language is English unless the user asked for another. If withoutDescription is
  not empty, write 1-2 neutral sentences per VI from its name and terminals and call again
  with descriptions={name: text} (and target_description); they are marked as derived.
+DQMH 7 (Delacor's scripting, needs DQMH installed): create_dqmh_module -> add_dqmh_events
+ (arguments/reply as 'type.name' lists) -> write one handler VI per request (inputs named as
+ the arguments, outputs named as the reply fields, error in/out) with generate_vi ->
+ place_dqmh_handler (dry_run first) -> check Main.vi with check_vi and run the module from a
+ caller VI. describe_dqmh_module reads a module without LabVIEW. Report completionNeeded to
+ the user: a Broadcast with arguments and every remove leave work Delacor does not finish.
 LabVIEW runs headless on VI Server port 3363 (localhost); if the user's GUI LabVIEW is open,
 the tools use that instance instead.
 """
@@ -209,6 +216,16 @@ def _py_to_lv_xml(typ, v):
         return "<String><Name></Name><Val>%s</Val></String>" % _xml_text(v or "")
     if typ in _LV_NUM:
         return "<%s><Name></Name><Val>%s</Val></%s>" % (_LV_NUM[typ], v or 0, _LV_NUM[typ])
+    m = re.fullmatch(r"u?int(?:8|16|32)\{(.*)\}", typ)
+    if m:  # enum: Flatten To XML lo escribe como <EW> con las opciones y el índice
+        choices = [c.strip() for c in m.group(1).split(",")]
+        if isinstance(v, str) and not v.strip().isdigit():
+            low = [c.lower() for c in choices]
+            if v.strip().lower() not in low:
+                raise ValueError("'%s' no es una opción de %s" % (v, choices))
+            v = low.index(v.strip().lower())
+        return "<EW><Name></Name>%s<Val>%d</Val></EW>" % (
+            "".join("<Choice>%s</Choice>" % _xml_text(c) for c in choices), int(v or 0))
     m = re.fullmatch(r"array\{(.+)\}", typ)
     if m:
         items = list(v or [])
@@ -1836,6 +1853,608 @@ def document_labview(target_path: str, output_docx: str = "", language: str = "e
         "seconds": round(time.time() - t0, 1),
         "secondsReadingVIs": round(t_read, 1),
     }, ensure_ascii=False, indent=1)
+
+
+# ------------------------------------------------------------------ DQMH (Delacor 7.x)
+_DQMH_ERR = ("DQMH no está disponible: instala DQMH 7.x con VIPM y vuelve a correr setup.sh "
+             "(construye los auxiliares lvdqmh_* solo si encuentra DQMH)")
+
+
+def _dqmh_missing():
+    if not os.path.exists(os.path.join(lvenv.HELPERS, "lvdqmh_new_module_dqmh7.vi")):
+        return {"ok": False, "error": _DQMH_ERR}
+    return None
+
+
+class _UserProject:
+    """El proyecto DEL USUARIO como proyecto activo: el scripting de Delacor solo trabaja
+    sobre el proyecto activo. Al salir se cierra (guardándolo) y se barren del .lvproj las
+    entradas de auxiliares o portadores que LabVIEW haya adoptado."""
+
+    def __init__(self, path, steps):
+        self.path, self.steps = path, steps
+
+    def __enter__(self):
+        _close_active_project()
+        res = _open_project(self.path)
+        self.steps.append({"step": "openProject", **res})
+        if not res["ok"]:
+            _close_active_project()
+            raise RuntimeError("LabVIEW no pudo abrir %s: %s" % (self.path, res))
+        return self
+
+    def __exit__(self, *exc):
+        self.steps.append({"step": "closeProject", **_close_active_project()})
+        swept = lvdqmh.sweep_project(self.path, [lvenv.HELPERS, lvenv.WORK])
+        if swept:
+            self.steps.append({"step": "sweepProject", "removed": swept})
+        return False
+
+
+def _dirty(pattern, save):
+    res, txt = _call("lvdqmh_dirty_members", {"name pattern": pattern, "save?": save},
+                     timeout=600)
+    if res is None:
+        return None, {"cli": txt[-1500:]}
+    return res.get("dirty VIs") or [], _error_of(res, "error out")
+
+
+def _module_patterns(module):
+    lib = lvdqmh.library_name(module)
+    return ["^%s:" % re.escape(lib),
+            "^%s$" % re.escape("Test %s API.vi" % lvdqmh.bare_module(module))]
+
+
+def _dirty_module(module, save, steps):
+    """VIs del módulo (y su tester) con cambios sin guardar; con save=True los guarda."""
+    found = []
+    for pat in _module_patterns(module):
+        names, err = _dirty(pat, save)
+        if names is None or err:
+            steps.append({"step": "saveModule" if save else "checkDirty", "pattern": pat,
+                          "error": err})
+            return None
+        found += names
+    if save:
+        steps.append({"step": "saveModule", "saved": found})
+    return found
+
+
+def _project_check(project_path, module=None):
+    pp = _abs(project_path)
+    if not pp.lower().endswith(".lvproj"):
+        return pp, None, {"ok": False, "error": "%s no termina en .lvproj" % pp}
+    if module is None:
+        return pp, None, None
+    if not os.path.exists(pp):
+        return pp, None, {"ok": False, "error": "no existe %s" % pp}
+    lib = lvdqmh.module_library(pp, module)
+    if not lib:
+        return pp, None, {"ok": False, "error": "el proyecto no lista la librería %s"
+                          % lvdqmh.library_name(module),
+                          "librariesInProject": lvdqmh.project_libraries(pp)}
+    return pp, lib, None
+
+
+def _snapshot(folder):
+    return {f: os.path.getmtime(os.path.join(folder, f)) for f in os.listdir(folder)}
+
+
+def _module_state(lib):
+    main = os.path.join(os.path.dirname(lib), "Main.vi")
+    tester = lvdqmh.tester_path(lib)
+    out = {"mainVi": main, "mainViExecState": _exec_state(main).get("execState")}
+    if tester:
+        out["tester"] = tester
+        out["testerExecState"] = _exec_state(tester).get("execState")
+    return out
+
+
+@mcp.tool()
+def create_dqmh_module(project_path: str, module_name: str, module_type: str = "Singleton",
+                       include_do_something: bool = True, save_folder: str = "",
+                       description: str = "") -> dict:
+    """Crea un módulo DQMH 7.x nuevo con el scripting de Delacor (lo mismo que el diálogo
+    "Add New DQMH Module", sin ventana). module_type: plantilla del catálogo (Singleton,
+    Cloneable). save_folder: carpeta del módulo (por defecto <carpeta del proyecto>/Libraries/
+    <Nombre>; relativa = respecto al proyecto). project_path: .lvproj (se crea si no existe);
+    el módulo queda en sus carpetas virtuales Modules y Testers. Tarda 1-2 minutos. Se
+    verifica que Main.vi y el tester queden ejecutables."""
+    miss = _dqmh_missing()
+    if miss:
+        return miss
+    pp, _, bad = _project_check(project_path)
+    if bad:
+        return bad
+    name = lvdqmh.bare_module(module_name)
+    p = lvdqmh.name_problem(name, "El nombre del módulo")
+    if p:
+        return {"ok": False, "error": p}
+    try:
+        description.encode("cp1252")
+    except UnicodeEncodeError:
+        return {"ok": False, "error": "description tiene caracteres fuera de Windows-1252"}
+    projdir = os.path.dirname(pp)
+    folder = (os.path.join(projdir, "Libraries", name) if not save_folder.strip() else
+              os.path.normpath(os.path.join(projdir, os.path.expanduser(save_folder.strip()))))
+    if os.path.isdir(folder) and os.listdir(folder):
+        return {"ok": False, "error": "la carpeta %s ya existe y no está vacía" % folder}
+    if lvdqmh.module_library(pp, name) or any(
+            (n or "").lower() == lvdqmh.library_name(name).lower()
+            for n in lvdqmh.project_libraries(pp)):
+        return {"ok": False, "error": "el proyecto ya tiene una librería %s"
+                % lvdqmh.library_name(name)}
+    steps = []
+    if not os.path.exists(pp):
+        lvclass.write_project(pp, [])
+        steps.append({"step": "createProject", "path": pp})
+    t0 = time.time()
+    inputs = {"Module Name": name, "Module Save Path": folder, "Module Type Index": 0,
+              "Include Do Something": include_do_something, "Script?": False,
+              "Module Description": description, "Virtual Folder for Module Library": "",
+              "Virtual Folder for Module Tester": ""}
+    try:
+        with _UserProject(pp, steps):
+            res, txt = _call("lvdqmh_new_module_dqmh7", inputs, timeout=600)
+            if res is None:
+                return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+            types = res.get("Type Strings") or []
+            try:
+                inputs["Module Type Index"] = lvdqmh.pick(types, module_type, "El tipo de módulo")
+            except ValueError as e:
+                return {"ok": False, "steps": steps, "error": str(e), "moduleTypes": types}
+            inputs["Script?"] = True
+            os.makedirs(folder, exist_ok=True)
+            res, txt = _call("lvdqmh_new_module_dqmh7", inputs, timeout=900)
+            if res is None:
+                return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+            err = _error_of(res, "error out")
+            steps.append({"step": "scriptModule", "scripted": res.get("Scripted?"),
+                          "type": types[inputs["Module Type Index"]], "error": err})
+            if err or not res.get("Scripted?"):
+                return {"ok": False, "steps": steps, "error": err or "Delacor no creó el módulo"}
+            _dirty_module(name, True, steps)
+    except RuntimeError as e:
+        return {"ok": False, "steps": steps, "error": str(e)}
+    lib = os.path.join(folder, name + ".lvlib")
+    out = {"ok": os.path.exists(lib), "module": lvdqmh.library_name(name), "library": lib,
+           "project": pp, "folder": folder, "files": len(os.listdir(folder)) if
+           os.path.isdir(folder) else 0, "steps": steps}
+    out.update(_module_state(lib))
+    if (out.get("mainViExecState") or "").startswith("bad") or \
+            (out.get("testerExecState") or "").startswith("bad"):
+        out["ok"] = False
+        out["error"] = "Main.vi o el tester no quedaron ejecutables"
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
+@mcp.tool()
+def add_dqmh_events(project_path: str, module_name: str, events: list[dict]) -> dict:
+    """Añade eventos a un módulo DQMH con el Event Scripter de Delacor (sin ventana).
+    events: [{name, type, arguments, reply, round_trip_broadcast, description,
+    tester_button, scoping, consuming_loop}].
+      type: Request | Broadcast | Request and Wait for Reply | Round Trip.
+      arguments / reply: campos 'tipo.nombre' separados por comas, como los de una clase
+        ("double.Setpoint,string.Unit"); reply solo en Request and Wait for Reply y Round Trip.
+      round_trip_broadcast: nombre del broadcast que crea un Round Trip (obligatorio ahí).
+      scoping: Public Request (defecto) | Private Request | Local Instance (solo peticiones).
+    Cablea en el tester los argumentos de cada petición y guarda el módulo. Un Request and
+    Wait for Reply deja Main.vi roto hasta que pones su código con place_dqmh_handler."""
+    miss = _dqmh_missing()
+    if miss:
+        return miss
+    pp, lib, bad = _project_check(project_path, module_name)
+    if bad:
+        return bad
+    if not events:
+        return {"ok": False, "error": "events vacío"}
+    existing = lvdqmh.event_names(lib)
+    norm = []
+    for e in events:
+        ev, p = lvdqmh.normalize_event(e, existing | {n["name"].lower() for n in norm}
+                                       | {n["roundTripBroadcast"].lower() for n in norm if
+                                          n["roundTripBroadcast"]})
+        if p:
+            return {"ok": False, "error": p, "existingEvents": sorted(existing)}
+        norm.append(ev)
+    module = lvdqmh.library_name(module_name)
+    folder = os.path.dirname(lib)
+    tester = lvdqmh.tester_path(lib)
+    steps, done = [], []
+    t0 = time.time()
+    try:
+        with _UserProject(pp, steps):
+            dirty = _dirty_module(module_name, False, steps)
+            if dirty is None:
+                return {"ok": False, "steps": steps, "error": "no se pudo revisar el módulo"}
+            if dirty:
+                return {"ok": False, "steps": steps, "dirtyVIs": dirty, "error":
+                        "el módulo tiene cambios sin guardar; guárdalos o ciérralos antes"}
+            for ev in norm:
+                work = _work("dqmh-" + ev["name"])
+                carriers = {}
+                for key, fields in (("Arguments VI Path", ev["arguments"]),
+                                    ("Reply Payload VI Path", ev["reply"])):
+                    x = os.path.join(work, key.split()[0] + ".xml")
+                    vi = x[:-4] + ".vi"
+                    open(x, "w", encoding="utf-8").write(lvclass.carrier_aixml("c", fields))
+                    rc, so, se = lvenv.run_engine("aixml2vi.py", [x, vi], timeout=300)
+                    if not os.path.exists(vi):
+                        return {"ok": False, "steps": steps, "eventsDone": done,
+                                "error": "no se pudo componer el portador de %s: %s"
+                                % (ev["name"], (se or so)[-800:])}
+                    carriers[key] = vi
+                before = _snapshot(folder)
+                res, txt = _call("lvdqmh_script_new_event_dqmh7", {
+                    "Module Name": module, "Event Name": ev["name"],
+                    "Event Type": ev["typeIndex"], "Event Description": ev["description"],
+                    "Round Trip Broadcast Name": ev["roundTripBroadcast"],
+                    "Add Tester Button": ev["testerButton"],
+                    "Request Scoping": ev["scopingIndex"],
+                    "Request Consuming Loop": ev["consumingLoop"], "Script?": True, **carriers},
+                    timeout=900)
+                if res is None:
+                    return {"ok": False, "steps": steps, "eventsDone": done, "cli": txt[-2000:]}
+                err = _error_of(res, "error out")
+                new = sorted(set(os.listdir(folder)) - set(before))
+                entry = {"event": ev["name"], "type": ev["type"], "scripted": res.get("Scripted?"),
+                         "newFiles": new, "error": err}
+                if res.get("Module Index", 0) < 0:
+                    entry["error"] = "Delacor no encuentra el módulo %s en el proyecto" % module
+                exp = lvdqmh.EXPECTED_NEW_FILES[ev["typeIndex"]]
+                if not err and len(new) != exp:
+                    entry["warning"] = "se esperaban %d archivos nuevos, hay %d" % (exp, len(new))
+                if entry["error"] or not res.get("Scripted?"):
+                    steps.append({"step": "scriptEvent", **entry})
+                    _dirty_module(module_name, True, steps)
+                    return {"ok": False, "steps": steps, "eventsDone": done,
+                            "error": entry["error"] or "Delacor no creó %s" % ev["name"]}
+                _dirty_module(module_name, True, steps)
+                if ev["typeIndex"] != 1 and ev["arguments"] and ev["testerButton"] and tester:
+                    res, txt = _call("lvdqmh_wire_tester_event", {
+                        "Tester VI Path": tester, "Event VI Name": "%s:%s.vi" % (module, ev["name"]),
+                        "Create Constants?": False}, timeout=600)
+                    if res is None:
+                        entry["tester"] = {"cli": txt[-800:]}
+                    else:
+                        entry["tester"] = {"wired": res.get("Terminals Wired"),
+                                           "error": _error_of(res, "error out")}
+                        _dirty(r"^%s$" % re.escape(os.path.basename(tester)), True)
+                if ev["typeIndex"] != 1:
+                    entry["handlerPending"] = True
+                done.append(entry)
+                shutil.rmtree(work, ignore_errors=True)
+    except RuntimeError as e:
+        return {"ok": False, "steps": steps, "eventsDone": done, "error": str(e)}
+    out = {"ok": True, "module": module, "project": pp, "events": done, "steps": steps}
+    out.update(_module_state(lib))
+    todo = []
+    pending = [d["event"] for d in done if d.get("handlerPending")]
+    if pending:
+        todo.append("Frames de Main.vi con #CodeNeeded (%s): escribe un VI handler (entradas = "
+                    "argumentos, salidas = campos de respuesta, con error in/out) y ponlo con "
+                    "place_dqmh_handler. Un Request and Wait for Reply deja Main.vi roto hasta "
+                    "entonces." % ", ".join(pending))
+    bcs = [e["name"] for e in norm if e["typeIndex"] == 1] + \
+          [e["roundTripBroadcast"] for e in norm if e["typeIndex"] == 3]
+    loose = [e["name"] for e in norm if e["typeIndex"] == 1 and e["arguments"]]
+    if loose:
+        todo.append("Broadcast con argumentos (%s): Delacor deja en Main.vi una llamada suelta "
+                    "con #CodeNeeded y sus entradas sin cablear, y Main.vi queda roto hasta que "
+                    "pongas esa llamada donde el módulo debe dispararlo (p. ej. dentro de un "
+                    "handler). No se automatiza: dónde se emite es decisión del diseño."
+                    % ", ".join(loose))
+    if bcs:
+        todo.append("Tester: DQMH 7 añade un frame por broadcast (%s) con un Format Into String "
+                    "#DQMH_CodeNeeded sin cablear; el tester queda roto hasta cablear ahí los "
+                    "datos del broadcast o borrar ese nodo." % ", ".join(bcs))
+    if todo:
+        out["completionNeeded"] = todo
+    if (out.get("testerExecState") or "").startswith("bad") and not bcs:
+        out["warning"] = "el tester no quedó ejecutable"
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
+def _frame_inputs(main, frame, dry=True):
+    return {"Main VI Path": main, "Frame Name": frame, "Dry Run": dry,
+            "Arg Source Class": "NamedUnbundler", "Reply Sink Class": "NamedBundler",
+            "Merge Sink Class": lvdqmh.MERGE_ERRORS_CLASS, "Error Source Class": ""}
+
+
+@mcp.tool()
+def place_dqmh_handler(project_path: str, module_name: str, event_name: str,
+                       handler_vi_path: str, dry_run: bool = False) -> dict:
+    """Pone un VI handler en el frame del evento dentro de Main.vi del módulo (el que dejó
+    #CodeNeeded) y lo cablea por NOMBRE: cada entrada del handler (salvo error in) a un
+    argumento del mensaje con ese nombre; cada campo de la respuesta a una salida del handler
+    con ese nombre; el campo 'error' de la respuesta a su error out; error in/out en serie
+    con el error del frame. Borra el texto #CodeNeeded y guarda. dry_run=true solo enseña el
+    plan. El handler se escribe antes (generate_vi) y es un VI normal."""
+    miss = _dqmh_missing()
+    if miss:
+        return miss
+    pp, lib, bad = _project_check(project_path, module_name)
+    if bad:
+        return bad
+    handler = _abs(handler_vi_path)
+    if not os.path.exists(handler):
+        return {"ok": False, "error": "no existe %s" % handler}
+    event = (event_name or "").strip()
+    if event.lower().endswith(".vi"):
+        event = event[:-3]
+    if not event:
+        return {"ok": False, "error": "event_name vacío"}
+    main = os.path.join(os.path.dirname(lib), "Main.vi")
+    rc, so, se = _export(handler)
+    if rc != 0:
+        return {"ok": False, "error": "no se pudo leer el handler: %s" % (se or so)[-800:]}
+    h_in, h_out = lvdqmh.terminals_from_aixml(so)
+    h_in, h_out = [t["name"] for t in h_in], [t["name"] for t in h_out]
+    steps = []
+    t0 = time.time()
+    try:
+        with _UserProject(pp, steps):
+            dirty = _dirty_module(module_name, False, steps)
+            if dirty:
+                return {"ok": False, "steps": steps, "dirtyVIs": dirty, "error":
+                        "el módulo tiene cambios sin guardar; guárdalos o ciérralos antes"}
+            frame = '"%s"' % event
+            res, txt = _call("lvdqmh_place_frame_handler", _frame_inputs(main, frame), timeout=600)
+            if res is None:
+                return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+            frames = res.get("Frame Names Seen") or []
+            real = lvdqmh.frame_name_for(frames, event)
+            if real is None:
+                return {"ok": False, "steps": steps, "error": "Main.vi no tiene el frame \"%s\""
+                        % event, "framesSeen": sorted({f.strip() for f in frames
+                                                       if f.strip().startswith('"')})}
+            if real != frame:
+                res, txt = _call("lvdqmh_place_frame_handler", _frame_inputs(main, real),
+                                 timeout=600)
+                if res is None:
+                    return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+            err = _error_of(res, "error out")
+            if err:
+                return {"ok": False, "steps": steps, "error": err}
+            classes = res.get("Node Classes") or []
+            args = [lvdqmh.unmarked(a) for a in res.get("Arg Source Terminals") or []]
+            replies, fed = lvdqmh.split_reply_sinks(res.get("Reply Sink Terminals") or [])
+            plan = lvdqmh.plan(event, h_in, h_out, args, replies)
+            merge = lvdqmh.MERGE_ERRORS_CLASS in classes
+            splice = plan["errorIn"] and "error out" in h_out and not merge
+            detail = {"mainVi": main, "frame": real.strip(), "handler": handler,
+                      "arguments": [a for a in args if a not in lvdqmh.PLUMBING],
+                      "replyFields": [r for r in replies if r not in lvdqmh.PLUMBING],
+                      "replyFieldsAlreadyFed": fed, "handlerInputs": h_in,
+                      "handlerOutputs": h_out,
+                      "plan": {"arguments": plan["arguments"], "errorIn": plan["errorIn"],
+                               "replies": ["%s->%s" % r for r in plan["replies"]],
+                               "errorChain": "en serie (splice)" if splice else
+                               ("Merge Errors" if merge else "error in")}}
+            if plan["warnings"]:
+                detail["warnings"] = plan["warnings"]
+            if "SubVI" in classes:
+                return {"ok": False, "steps": steps, **detail,
+                        "error": "el frame ya tiene código (un subVI); no se toca"}
+            if plan["problems"]:
+                return {"ok": False, "steps": steps, **detail, "problems": plan["problems"],
+                        "error": "los nombres del handler no casan con el mensaje"}
+            if dry_run:
+                return {"ok": True, "dryRun": True, "steps": steps, **detail}
+            run = _frame_inputs(main, real, dry=False)
+            run.update({
+                "Handler VI Path": handler, "Error Source Class": "Function",
+                "Delete Text Pattern": lvdqmh.CODE_NEEDED, "Arg Names": plan["arguments"],
+                "Error Sources": ["error out"] if plan["errorIn"] and not splice else [],
+                "Error Sinks": ["error in"] if plan["errorIn"] and not splice else [],
+                "Splice Names": ["error out", "error in", "error out"] if splice else [],
+                "Reply Sources": [r[0] for r in plan["replies"]],
+                "Reply Sinks": [r[1] for r in plan["replies"]],
+                "Merge Sources": ["error out"] if merge else [],
+                "Merge Sinks": ["error in"] if merge else []})
+            res, txt = _call("lvdqmh_place_frame_handler", run, timeout=900)
+            if res is None:
+                return {"ok": False, "steps": steps, **detail, "cli": txt[-2000:]}
+            err = _error_of(res, "error out")
+            connected = res.get("Connected") or []
+            missing = res.get("Missing") or []
+            placement = res.get("Placement") or ""
+            spliced = res.get("Splice") or ""
+            steps.append({"step": "placeHandler", "connected": connected, "missing": missing,
+                          "placement": placement, "splice": spliced or None, "error": err})
+            _dirty_module(module_name, True, steps)
+            _dirty(r"^%s$" % re.escape(os.path.basename(main)), True)
+    except RuntimeError as e:
+        return {"ok": False, "steps": steps, "error": str(e)}
+    expected = (len(plan["arguments"]) + (1 if plan["errorIn"] and not splice else 0)
+                + len(plan["replies"]) + (1 if merge else 0))
+    state = _exec_state(main)
+    out = {"ok": (not err and not missing and len(connected) >= expected
+                  and placement.startswith("inside;")
+                  and (not splice or spliced.startswith("spliced;"))),
+           "module": lvdqmh.library_name(module_name), **detail, "connected": connected,
+           "missing": missing, "placement": placement, "mainViExecState": state.get("execState"),
+           "steps": steps, "seconds": round(time.time() - t0, 1)}
+    if err:
+        out["error"] = err
+    if not state.get("executable"):
+        out["mainViErrors"] = state.get("errors") or state.get("details")
+    return out
+
+
+def _event_edit(project_path, module_name, helper, inputs, what):
+    miss = _dqmh_missing()
+    if miss:
+        return miss, None, None
+    pp, lib, bad = _project_check(project_path, module_name)
+    if bad:
+        return bad, None, None
+    module = lvdqmh.library_name(module_name)
+    folder = os.path.dirname(lib)
+    steps = []
+    t0 = time.time()
+    before = _snapshot(folder)
+    state_before = _module_state(lib)
+    try:
+        with _UserProject(pp, steps):
+            dirty = _dirty_module(module_name, False, steps)
+            if dirty:
+                return {"ok": False, "steps": steps, "dirtyVIs": dirty, "error":
+                        "el módulo tiene cambios sin guardar; guárdalos o ciérralos antes"}, None, None
+            res, txt = _call(helper, {"Module Name": module, "Script?": True, **inputs},
+                             timeout=900)
+            if res is None:
+                return {"ok": False, "steps": steps, "cli": txt[-2000:]}, None, None
+            err = _error_of(res, "error out")
+            steps.append({"step": what, "scripted": res.get("Scripted?"), "error": err})
+            _dirty_module(module_name, True, steps)
+            if not err and res.get("Scripted?"):
+                # como Zühlke: la librería se guarda aparte (el .lvlib no sale como VI sucio)
+                sv, txt = _call("lvdqmh_save_library", {"library path": lib}, timeout=300)
+                steps.append({"step": "saveLibrary",
+                              "error": _error_of(sv, "error out") if sv else txt[-500:]})
+    except RuntimeError as e:
+        return {"ok": False, "steps": steps, "error": str(e)}, None, None
+    after = _snapshot(folder)
+    out = {"ok": not err and bool(res.get("Scripted?")), "module": module, "project": pp,
+           "removedFiles": sorted(set(before) - set(after)),
+           "newFiles": sorted(set(after) - set(before)), "steps": steps}
+    if err:
+        out["error"] = err
+    elif not res.get("Scripted?"):
+        out["error"] = "Delacor no hizo el cambio"
+    out.update(_module_state(lib))
+    out["mainViExecStateBefore"] = state_before.get("mainViExecState")
+    out["testerExecStateBefore"] = state_before.get("testerExecState")
+    out["seconds"] = round(time.time() - t0, 1)
+    return out, res, lib
+
+
+@mcp.tool()
+def remove_dqmh_event(project_path: str, module_name: str, event_name: str) -> dict:
+    """Quita un evento (petición o broadcast) de un módulo DQMH con el scripting de
+    Delacor: borra sus VIs y .ctl, su frame en Main.vi y su botón del tester."""
+    ev = (event_name or "").strip()
+    if ev.lower().endswith(".vi"):
+        ev = ev[:-3]
+    _, _, bad = _project_check(project_path, module_name)
+    if not bad:
+        lib = lvdqmh.module_library(_abs(project_path), module_name)
+        if ev.lower() not in lvdqmh.event_names(lib):
+            return {"ok": False, "error": "el módulo no tiene el evento '%s'" % ev,
+                    "events": sorted(lvdqmh.event_names(lib))}
+    out, res, lib = _event_edit(project_path, module_name, "lvdqmh_remove_event_dqmh7",
+                                {"Event Name": ev + ".vi"}, "removeEvent")
+    if res is not None:
+        if res.get("Dependent Broadcast?"):
+            out["dependentBroadcasts"] = res.get("Dependent Broadcast Names")
+        if ev.lower() in lvdqmh.event_names(lib):
+            out["ok"] = False
+            out["error"] = "el evento sigue en la librería"
+        broken = [k for k in ("mainViExecState", "testerExecState")
+                  if (out.get(k) or "").startswith("bad")
+                  and not (out.get(k + "Before") or "").startswith("bad")]
+        if out.get("ok") and broken:
+            out["completionNeeded"] = (
+                "Delacor no limpia todo al quitar un evento (igual en el diálogo, que abre la "
+                "Error List): en Main.vi puede quedar la llamada suelta #CodeNeeded de un "
+                "broadcast o el frame de la petición con un texto #Code_Review_Todo, y en el "
+                "tester un frame 'Unknown Event' o un subVI que falta. Bórralos en LabVIEW. "
+                "Quedaron rotos: %s." % ", ".join(broken))
+    return out
+
+
+@mcp.tool()
+def rename_dqmh_event(project_path: str, module_name: str, event_name: str,
+                      new_name: str, description: str = "") -> dict:
+    """Renombra un evento de un módulo DQMH con el scripting de Delacor (VIs, .ctl, frame de
+    Main.vi y tester). description: descripción nueva (vacía = la deja Delacor)."""
+    ev, nn = (event_name or "").strip(), (new_name or "").strip()
+    ev, nn = [x[:-3] if x.lower().endswith(".vi") else x for x in (ev, nn)]
+    p = lvdqmh.name_problem(nn, "El nombre nuevo")
+    if p:
+        return {"ok": False, "error": p}
+    _, _, bad = _project_check(project_path, module_name)
+    if not bad:
+        lib = lvdqmh.module_library(_abs(project_path), module_name)
+        names = lvdqmh.event_names(lib)
+        if ev.lower() not in names:
+            return {"ok": False, "error": "el módulo no tiene el evento '%s'" % ev,
+                    "events": sorted(names)}
+        if nn.lower() in names:
+            return {"ok": False, "error": "ya existe un evento '%s'" % nn}
+    out, res, lib = _event_edit(project_path, module_name, "lvdqmh_rename_event_dqmh7",
+                                {"Event Name": ev + ".vi", "New Event Name": nn,
+                                 "Event Description": description}, "renameEvent")
+    if res is not None and out.get("ok"):
+        names = lvdqmh.event_names(lib)
+        if nn.lower() not in names or ev.lower() in names:
+            out["ok"] = False
+            out["error"] = "la librería no muestra el nombre nuevo"
+    if out.get("ok"):
+        out["note"] = ("Delacor renombra VIs y .ctl, pero el frame de Main.vi (selector y "
+                       "etiqueta), la cadena del mensaje y el botón del tester siguen con el "
+                       "nombre viejo; place_dqmh_handler busca el frame por el nombre VIEJO.")
+    return out
+
+
+@mcp.tool()
+def remove_dqmh_do_something(project_path: str, module_name: str) -> dict:
+    """Quita del módulo DQMH los eventos de ejemplo de la plantilla (Do Something y
+    compañía) con el scripting de Delacor, como el menú "Remove Do Something"."""
+    out, res, _ = _event_edit(project_path, module_name, "lvdqmh_remove_do_something_dqmh7",
+                              {}, "removeDoSomething")
+    return out
+
+
+@mcp.tool()
+def describe_dqmh_module(project_path: str, module_name: str) -> dict:
+    """Lee un módulo DQMH sin modificarlo: tipo (Singleton/Cloneable), peticiones y
+    broadcasts con sus argumentos y su respuesta (de los VIs de la API pública), su origen
+    (framework = de DQMH, example = Do Something, user = tuyos) y rutas de Main.vi y del
+    tester. Sin LabVIEW."""
+    pp, lib, bad = _project_check(project_path, module_name)
+    if bad:
+        return bad
+    import concurrent.futures as cf
+    info, req, bc = lvdqmh.module_events(lib)
+
+    def read(e):
+        rc, so, se = _export(e["path"], use_cache=True)
+        if rc != 0:
+            return e, None, None
+        return (e,) + lvdqmh.terminals_from_aixml(so, any_level=True)
+
+    std_in = {"error in", "Module ID", "wait for reply (T)"}
+    std_out = {"error out", "timed out?"}
+    with cf.ThreadPoolExecutor(8) as ex:
+        rows = list(ex.map(read, req + bc))
+    cloneable = False
+    requests, broadcasts = [], []
+    for e, ins, outs in rows:
+        d = {"name": e["name"], "origin": e["origin"]}
+        if ins is None:
+            d["unreadable"] = True
+        else:
+            cloneable = cloneable or any(t["name"] == "Module ID" for t in ins)
+            d["arguments"] = ["%s.%s" % (t["type"], t["name"]) for t in ins
+                              if t["name"] not in std_in]
+        if e in req:
+            if ins is not None:
+                d["type"] = lvdqmh.classify_request(ins, outs)
+                rep = ["%s.%s" % (t["type"], t["name"]) for t in outs if t["name"] not in std_out]
+                if rep:
+                    d["reply"] = rep
+            requests.append(d)
+        else:
+            broadcasts.append(d)
+    return {"ok": True, "module": info["library"], "library": lib,
+            "type": "Cloneable" if cloneable else "Singleton",
+            "description": info.get("description"),
+            "mainVi": os.path.join(os.path.dirname(lib), "Main.vi"),
+            "tester": lvdqmh.tester_path(lib), "requests": requests, "broadcasts": broadcasts}
 
 
 @mcp.tool()
