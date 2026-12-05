@@ -15,7 +15,7 @@ Linux**.
 > * the documentation.
 >
 > This guide only explains how that work was connected to LabVIEW on Linux. The bridge is
-> about 1,600 lines of our own code. It drives about 57,000 lines of Zühlke's code, which
+> about 2,600 lines of our own code. It drives about 57,000 lines of Zühlke's code, which
 > are used unchanged.
 
 ---
@@ -162,7 +162,7 @@ This produces two helpers:
 
 * It uses the `mcp` SDK 2.3. In version 2, `FastMCP` became
   `from mcp.server.mcpserver import MCPServer`.
-* It has 27 tools (19 at first, 8 more in phase 1, §4.6):
+* It has 39 tools (19 at first, 8 more in phase 1, §4.6, and 12 in phase 2, §4.7):
   * **text tools** (AIXML, lint, skeletons, reference) work without LabVIEW;
   * **execution tools** (`generate_vi`, `check_vi`, `run_vi`, `mass_compile`) use
     LabVIEW;
@@ -197,7 +197,11 @@ This produces two helpers:
 | `lvai_run_vi_as_top_level` with a time limit | `run_vi_for` |
 | `lvai_create_class`, `lvai_create_interface`, `lvai_set_class_interfaces`, `lvai_create_accessors` | same names without `lvai_` |
 | `lvai_describe_class`, `lvai_close_active_project` | `describe_class`, `close_project` |
-| `.lvlib`, DQMH, Caraya, LUnit, VI Tester, class methods, Word | **not yet available** |
+| `lvai_create_library`, `lvai_add_to_library`, `lvai_remove_from_library` | same names without `lvai_` |
+| `lvai_move_to_folder` (for a library) | `move_to_library_folder` |
+| `lvai_lunit_add_test_method`, `lvai_run_lunit_tests` | `add_lunit_test_methods`, `run_lunit_tests` (plus `create_lunit_test_class`, `lunit_method_template`) |
+| `lvai_generate_caraya_test_runner`, `lvai_run_caraya_tests` | `create_caraya_runner`, `run_caraya_tests` (plus `caraya_test_template`) |
+| DQMH, VI Tester, class methods (and tests that need them), Word | **not yet available** |
 
 
 ### 4.6 Phase 1: a generic adapter, icons, endless VIs and LVOOP classes
@@ -252,6 +256,85 @@ Measured on LabVIEW 2026 Community for Linux:
 * six accessors: 31 s;
 * a loop VI run for 1 s: 49 iterations read, then aborted;
 * a regenerated NI example keeps a byte-identical icon.
+
+### 4.7 Phase 2: `.lvlib` libraries, LUnit and Caraya
+
+**Typed helper inputs.** Most of Zühlke's library helpers take a `path`, a number, a boolean
+or an array, not only strings. The adapter now turns any such control into a constant of
+the same type plus *Unflatten From XML*: the server sends the value as LabVIEW XML
+(`<Path>`, `<I32>`, `<Boolean>`, `<Array>`, written by `_py_to_lv_xml`) and the helper
+converts it back. `helpers/manifest.json` records each input's type. An indicator called
+`Output` or `Return Code` inside a helper is renamed, because those names belong to the
+RunVI pane.
+
+| Feature | Zühlke helper(s) | Notes |
+|---|---|---|
+| Libraries | `lvai_create_library`, `lvai_add_one_to_library`, `lvai_move_to_folder_library`, `lvai_remove_one_from_library`, `lvai_set_library_description` | Same throwaway-project pattern as classes. Adding an item also saves its members (NI's *Save All This Library*), so they relink. Items that now belong through the library are removed from your `.lvproj` as text. |
+| Taking a VI out of a library | `lvai_remove_one_from_library` | NI's `DisconnectFromLibrary` clears the VI's own link, but **LabVIEW's library save keeps listing it** (measured by Zühlke, and again here). So, as in their server, the `<Item>` is removed from the `.lvlib` file afterwards, together with a folder this call left empty. The VI's link is checked in its file header. |
+| LUnit | `lvlu_add_test_method`, `lvlu_run_tests` | Test methods are authored with `path` stand-ins for the class terminals (`<Class> In` / `<Class> Out`); the helper retypes them to the class, adds the VI as a member, and saves VI and class **in that order**. |
+| Caraya | none: Zühlke generates the runner in C# | `CarayaRunnerAixml` was ported to Python: the runner builds every test path relative to itself and calls `Run Tests.vi` with Interactive FALSE (TRUE opens a modal report). |
+
+The test VIs call the code under test **by name**. pylabview looks for a `Call` target next to
+the new VI and in the folders passed as `search_dirs` (`--search`), so a test can call
+`Sumar.vi` or a library member, `Utils.lvlib\3ASumar.vi`.
+
+```mermaid
+flowchart LR
+    subgraph L["LUnit"]
+        L1["create_lunit_test_class<br/>child of Test Case.lvclass"] --> L2["lunit_method_template<br/>Claude writes the AIXML"]
+        L2 --> L3["add_lunit_test_methods<br/>compose, retype, add member"]
+        L3 --> L4["run_lunit_tests<br/>JUnit report"]
+    end
+    subgraph C["Caraya"]
+        C1["caraya_test_template<br/>Claude writes the AIXML"] --> C2["generate_vi<br/>search_dirs"]
+        C2 --> C3["create_caraya_runner"]
+        C3 --> C4["run_caraya_tests<br/>JUnit report"]
+    end
+```
+
+What had to be learned on Linux:
+
+* **Never recompose a test method that is already a member.** The new file has no link to its
+  class, LabVIEW sees class and VI disagree and marks the **whole class broken** (Zühlke's
+  LUnit notes, §4.4; it happened here too). `add_lunit_test_methods` first drops the old
+  entry from the `.lvclass` (text, LabVIEW closed) and adds the method again.
+* **Error 1562 did not appear.** On Windows Zühlke measured that a class created in a
+  LabVIEW session is locked until LabVIEW restarts. On Linux, methods were added to a test
+  class right after creating it, in the same session, several times. The tool restarts and
+  retries only if 1562 is actually returned.
+* **Do not close LabVIEW with LabVIEWCLI's `CloseLabVIEW`.** It started a second LabVIEW
+  (`_LabVIEWCLI_StopService.vi`) without `-Headless`, which opened a window and could keep the
+  port. After that, the headless instance holding port 3363 stopped answering and LabVIEWCLI
+  launched **one new LabVIEW per call**, each without the active project (so the next helper
+  answered 1055). Now the headless LabVIEW is closed with SIGTERM, which it handles cleanly,
+  and `run_cli` stops if the CLI launches a LabVIEW while ours is running: it closes the
+  headless instances and returns a clear error instead of piling them up.
+* **The first headless launch after a session that ran LUnit or Caraya does not answer** within
+  LabVIEWCLI's 60 s (measured every time). The operation has not run, so `run_cli` closes that
+  instance and retries once; the call takes about 70 s instead of 10 s.
+* LUnit does not overwrite a report; it writes `report (1).xml`. The old report and its
+  numbered copies are deleted before every run. Caraya's runner answers error 7002 when a test
+  fails: that is the verdict, so the JUnit report is what is read.
+
+Measured on LabVIEW 2026 Community for Linux, from an empty folder:
+
+| Step | Time |
+|---|---|
+| `create_library` with a description and two VIs, listed in a new `.lvproj` | 30 s (first call starts LabVIEW) |
+| `add_to_library`: one VI as **private**, into a new folder | 15 s |
+| `move_to_library_folder` | 12 s |
+| `remove_from_library` (the private VI; its now-empty folder goes too) | 12 s |
+| `create_lunit_test_class` | 13 s |
+| `add_lunit_test_methods`: two methods, one calling a library member | 28 s |
+| `run_lunit_tests`: `tests 2, failures 0` | 10 s |
+| Caraya test VI with two cases (`generate_vi`) | 8 s |
+| `create_caraya_runner` | 7 s |
+| `run_caraya_tests`: `tests 2, failures 0` | 9 s |
+| **Total**: 41 LabVIEW calls, one LabVIEW instance throughout | **144 s** |
+
+Both suites were then broken on purpose: LUnit reported `Expected: 39, Actual: 38` for the
+broken case, Caraya named the failing case by its label, and both were green again once
+restored.
 
 ---
 
@@ -329,6 +412,9 @@ Ask Claude in your own words:
 | `run_vi` times out | The VI does not finish on its own (a loop with no stop condition) |
 | VIs show up in your windowed LabVIEW | Your windowed LabVIEW already listens on 3363, so the tools use that instance. This is expected |
 | `get_flattened_data` | The system Python is being used instead of `.venv/bin/python` |
+| The first call after `close_labview` takes about 70 s | After a session that ran LUnit or Caraya, the next headless LabVIEW does not answer the first time (measured). `run_cli` closes it and retries once by itself |
+| `-350001` "the headless LabVIEW stopped responding" | LabVIEWCLI started a second LabVIEW because ours stopped answering. The headless instances were closed; repeat the call |
+| A test method or class shows "Refers to a broken LabVIEW class" | A member VI was recomposed outside `add_lunit_test_methods`. Run `add_lunit_test_methods` again for that method |
 
 ## 9. Limitations
 
@@ -336,11 +422,13 @@ Ask Claude in your own words:
   diagram (`tidy_diagram`), but a hand-made layout and decorations are lost. A
   `.bak-<date>` backup is always written. Use git.
 * There is no support yet for:
-  * `.lvlib` libraries;
   * DQMH;
-  * class member VIs with class-typed terminals (methods, overrides);
-  * test frameworks, other than Unit Test Framework through `run_unit_tests`;
+  * class member VIs with class-typed terminals (methods, overrides), and therefore LUnit or
+    Caraya tests of class accessors (Zühlke's placeholder + swap route);
+  * VI Tester;
   * Word docs.
+* `add_to_library` does not relink VIs outside the library that call the items moved in;
+  open and save those callers afterwards.
 
   Zühlke's helpers for these exist; each is one more entry in `GENERIC` plus its tool.
 * VI Server with `+*` access exposes LabVIEW to the network. Restrict it to localhost

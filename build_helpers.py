@@ -61,6 +61,15 @@ GENERIC = [
     "lvai_create_interface",
     "lvai_set_class_interfaces",
     "lvai_create_accessors",
+    # librerías .lvlib
+    "lvai_create_library",
+    "lvai_add_one_to_library",
+    "lvai_remove_one_from_library",
+    "lvai_move_to_folder_library",
+    "lvai_set_library_description",
+    # LUnit
+    "lvlu_add_test_method",
+    "lvlu_run_tests",
 ]
 
 ERR_TYPE = "cluster{bool.status,int32.code,string.source}"
@@ -101,16 +110,29 @@ def adapt_generic(src_name):
             if kind == "Control":
                 w = re.search(r'outputs="value:([^"]+)"', s).group(1)
                 if typ == "string":
-                    ins.append((name, w))
+                    ins.append((name, w, None, None))
+                    continue
+                if typ != ERR_TYPE:
+                    # otro tipo: llega como XML de LabVIEW (Flatten To XML) y se convierte con
+                    # Unflatten From XML; el control se vuelve la constante de "type"
+                    uid = re.search(r' uid="(\d+)"', s).group(1)
+                    val = re.search(r' value="([^"]*)"', s)
+                    out.append('  <Constant _name="type of %s" outputs="value:%s.typ" type="%s" '
+                               'uid="%s" uid_parent="root" value="%s"/>'
+                               % (name, uid, typ, uid, val.group(1) if val else ""))
+                    ins.append((name, w, typ, "%s.typ" % uid))
                     continue
                 if typ == ERR_TYPE:
                     uid = re.search(r' uid="(\d+)"', s).group(1)
                     out.append('  <Constant _name="no error" outputs="value:%s" type="%s" uid="%s" '
                                'uid_parent="root" value="[false,0,]"/>' % (w, ERR_TYPE, uid))
                     continue
-                sys.exit("%s: entrada '%s' de tipo %s no soportada" % (src_name, name, typ))
             w = re.search(r'inputs="value:([^"]*)"', s).group(1)
             outs.append((name, typ, w))
+            if name in ("Inputs", "Output", "Return Code"):
+                # choca con los terminales de RunVI: se renombra la etiqueta (el manifest
+                # conserva el nombre original)
+                ln = ln.replace('_name="%s"' % name, '_name="%s (helper)"' % name, 1)
             ln = re.sub(r' conIdx="\d+"', "", ln)
             ln = re.sub(r' connection="\w+"', "", ln)
         out.append(ln)
@@ -120,14 +142,20 @@ def adapt_generic(src_name):
            'from LabVIEWCLI RunVI." outputs="value:%d.value" type="array{string}" uid="%d" '
            'uid_parent="root" value="[]"/>' % (uid, uid)]
     arr = "%d.value" % uid
-    for i, (name, w) in enumerate(ins):
+    for i, (name, w, _typ, typw) in enumerate(ins):
         uid += 1
         new.append('  <Constant _name="idx %d" outputs="value:%d.value" type="int32" uid="%d" '
                    'uid_parent="root" value="%d"/>' % (i, uid, uid, i))
         idx = uid
         uid += 1
+        el = w if typw is None else "%d.element" % uid
         new.append('  <Node _name="Index Array" inputs="array:%s,index:%d.value" outputs="element:%s" '
-                   'uid="%d" uid_parent="root"/>' % (arr, idx, w, uid))
+                   'uid="%d" uid_parent="root"/>' % (arr, idx, el, uid))
+        if typw is not None:
+            uid += 1
+            new.append('  <Node _name="Unflatten From XML" inputs="xml string:%s,type:%s" '
+                       'outputs="value:%s" uid="%d" uid_parent="root"/>'
+                       % (el, typw, w, uid))
     uid += 1
     sep = uid
     new.append('  <Constant _name="separator" outputs="value:%d.value" type="string" uid="%d" '
@@ -159,7 +187,7 @@ def adapt_generic(src_name):
                'inputs="value:%d.value" type="int32" uid="%d" uid_parent="root" value="0"/>'
                % (zero, uid))
     xml = "\n".join(out + new + ["</VI>", '<?lvmcp pane="4815"?>', ""])
-    manifest = {"inputs": [n for n, _ in ins], "outputs": [[n, t] for n, t, _ in outs]}
+    manifest = {"inputs": [[n, t or "string"] for n, _, t, _w in ins], "outputs": [[n, t] for n, t, _ in outs]}
     return xml, manifest
 
 

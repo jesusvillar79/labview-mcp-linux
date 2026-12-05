@@ -8,7 +8,7 @@ Guía y resumen de los cambios: de **Zühlke labview-mcp**, que solo funciona en
 > **El mérito es de Zühlke.** El motor que entiende los VIs, el formato AIXML, los VIs
 > auxiliares y la documentación son trabajo de
 > [Zühlke labview-mcp](https://github.com/Zuehlke/labview-mcp) (MIT). Esta guía explica
-> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 1 600 líneas propias frente a
+> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 2 600 líneas propias frente a
 > unas 57 000 de Zühlke, que se usan sin modificar.
 
 ---
@@ -140,7 +140,7 @@ Con eso se obtienen:
 
 * SDK `mcp` 2.3. En la versión 2 `FastMCP` pasó a llamarse
   `from mcp.server.mcpserver import MCPServer`.
-* Tiene 27 herramientas (19 al principio y 8 más en la fase 1, §4.6), que se agrupan así:
+* Tiene 39 herramientas (19 al principio, 8 más en la fase 1, §4.6, y 12 en la fase 2, §4.7), que se agrupan así:
   * Las de texto (AIXML, *lint*, plantillas y referencia) funcionan sin LabVIEW.
   * Las de ejecución (`generate_vi`, `check_vi`, `run_vi` y `mass_compile`) usan LabVIEW.
   * También hay herramientas de búsqueda: ejemplos, `vi.lib` y una caché de ejemplos
@@ -171,7 +171,11 @@ Con eso se obtienen:
 | `lvai_run_vi_as_top_level` con tiempo límite | `run_vi_for` |
 | `lvai_create_class`, `lvai_create_interface`, `lvai_set_class_interfaces`, `lvai_create_accessors` | los mismos nombres sin `lvai_` |
 | `lvai_describe_class`, `lvai_close_active_project` | `describe_class`, `close_project` |
-| `.lvlib`, DQMH, Caraya, LUnit, VI Tester, métodos de clase, Word | **No disponible todavía** |
+| `lvai_create_library`, `lvai_add_to_library`, `lvai_remove_from_library` | los mismos nombres sin `lvai_` |
+| `lvai_move_to_folder` (en una librería) | `move_to_library_folder` |
+| `lvai_lunit_add_test_method`, `lvai_run_lunit_tests` | `add_lunit_test_methods`, `run_lunit_tests` (y `create_lunit_test_class`, `lunit_method_template`) |
+| `lvai_generate_caraya_test_runner`, `lvai_run_caraya_tests` | `create_caraya_runner`, `run_caraya_tests` (y `caraya_test_template`) |
+| DQMH, VI Tester, métodos de clase (y las pruebas que los necesitan), Word | **No disponible todavía** |
 
 
 ### 4.6 Fase 1: adaptador general, iconos, VIs que no terminan y clases LVOOP
@@ -226,6 +230,87 @@ Medido en LabVIEW 2026 Community para Linux:
 * seis accessors: 31 s;
 * un VI con bucle ejecutado 1 s: se leyeron 49 iteraciones y luego se abortó;
 * un ejemplo de NI regenerado conserva el icono idéntico byte a byte.
+
+### 4.7 Fase 2: librerías `.lvlib`, LUnit y Caraya
+
+**Entradas con tipo en los auxiliares.** La mayoría de los auxiliares de librerías de Zühlke
+reciben un `path`, un número, un booleano o un array, no solo strings. Ahora el adaptador
+convierte cada uno de esos controles en una constante del mismo tipo más *Unflatten From XML*:
+el servidor manda el valor como XML de LabVIEW (`<Path>`, `<I32>`, `<Boolean>`, `<Array>`,
+lo escribe `_py_to_lv_xml`) y el auxiliar lo convierte de vuelta. `helpers/manifest.json`
+guarda el tipo de cada entrada. Si un auxiliar tiene un indicador llamado `Output` o
+`Return Code`, se renombra, porque esos nombres son del conector de RunVI.
+
+| Función | Auxiliar(es) de Zühlke | Notas |
+|---|---|---|
+| Librerías | `lvai_create_library`, `lvai_add_one_to_library`, `lvai_move_to_folder_library`, `lvai_remove_one_from_library`, `lvai_set_library_description` | El mismo patrón de proyecto desechable que las clases. Al añadir un elemento también se guardan los miembros (*Save All This Library* de NI) y quedan re-enlazados. Los elementos que ahora llegan por la librería se quitan de tu `.lvproj` como texto. |
+| Sacar un VI de una librería | `lvai_remove_one_from_library` | `DisconnectFromLibrary` de NI borra el enlace del propio VI, pero **el guardado de la librería lo sigue listando** (lo midió Zühlke y se repitió aquí). Así que, como en su servidor, después se quita su `<Item>` del archivo `.lvlib`, y también la carpeta que haya quedado vacía por esa llamada. El enlace del VI se comprueba en la cabecera de su archivo. |
+| LUnit | `lvlu_add_test_method`, `lvlu_run_tests` | Los métodos de prueba se escriben con terminales `path` provisionales para la clase (`<Clase> In` / `<Clase> Out`); el auxiliar los cambia al tipo de la clase, añade el VI como miembro y guarda VI y clase **en ese orden**. |
+| Caraya | ninguno: Zühlke genera el runner en C# | Se pasó `CarayaRunnerAixml` a Python: el runner construye la ruta de cada prueba relativa a sí mismo y llama a `Run Tests.vi` con Interactive FALSE (TRUE abre un informe modal). |
+
+Los VIs de prueba llaman al código bajo prueba **por nombre**. pylabview busca el destino de
+un `Call` junto al VI nuevo y en las carpetas de `search_dirs` (`--search`), así que una prueba
+puede llamar a `Sumar.vi` o a un miembro de librería, `Utils.lvlib\3ASumar.vi`.
+
+```mermaid
+flowchart LR
+    subgraph L["LUnit"]
+        L1["create_lunit_test_class<br/>hija de Test Case.lvclass"] --> L2["lunit_method_template<br/>Claude escribe el AIXML"]
+        L2 --> L3["add_lunit_test_methods<br/>componer, cambiar tipo, añadir miembro"]
+        L3 --> L4["run_lunit_tests<br/>informe JUnit"]
+    end
+    subgraph C["Caraya"]
+        C1["caraya_test_template<br/>Claude escribe el AIXML"] --> C2["generate_vi<br/>search_dirs"]
+        C2 --> C3["create_caraya_runner"]
+        C3 --> C4["run_caraya_tests<br/>informe JUnit"]
+    end
+```
+
+Lo que hubo que aprender en Linux:
+
+* **Nunca recomponer un método de prueba que ya es miembro.** El archivo nuevo no tiene el
+  enlace a su clase, LabVIEW ve que clase y VI no coinciden y marca **toda la clase como
+  rota** (notas de LUnit de Zühlke, §4.4; aquí también pasó). `add_lunit_test_methods` primero
+  quita la entrada vieja del `.lvclass` (texto, con LabVIEW cerrado) y vuelve a añadir el
+  método.
+* **El error 1562 no apareció.** En Windows, Zühlke midió que una clase creada en una sesión de
+  LabVIEW queda bloqueada hasta reiniciar LabVIEW. En Linux se añadieron métodos a una clase de
+  prueba recién creada, en la misma sesión, varias veces. La herramienta solo reinicia y
+  reintenta si de verdad recibe 1562.
+* **No cerrar LabVIEW con la operación `CloseLabVIEW` de LabVIEWCLI.** Arrancó un segundo
+  LabVIEW (`_LabVIEWCLI_StopService.vi`) sin `-Headless`, que abrió ventana y podía quedarse con
+  el puerto. Después, el LabVIEW sin ventana que tenía el puerto 3363 dejó de contestar y
+  LabVIEWCLI lanzó **un LabVIEW nuevo en cada llamada**, cada uno sin el proyecto activo (por
+  eso el siguiente auxiliar devolvía 1055). Ahora el LabVIEW sin ventana se cierra con SIGTERM,
+  que atiende limpiamente, y `run_cli` se detiene si el CLI lanza un LabVIEW mientras el nuestro
+  está abierto: cierra las instancias sin ventana y devuelve un error claro en vez de
+  acumularlas.
+* **El primer arranque sin ventana después de una sesión que ejecutó LUnit o Caraya no contesta**
+  en los 60 s de LabVIEWCLI (medido todas las veces). La operación no se ejecutó, así que
+  `run_cli` cierra esa instancia y reintenta una vez; la llamada tarda unos 70 s en vez de 10.
+* LUnit no sobrescribe un informe: escribe `informe (1).xml`. Antes de cada ejecución se borran
+  el informe viejo y sus copias numeradas. El runner de Caraya devuelve el error 7002 cuando
+  falla una prueba: ese es el veredicto, por eso se lee el informe JUnit.
+
+Medido en LabVIEW 2026 Community para Linux, desde una carpeta vacía:
+
+| Paso | Tiempo |
+|---|---|
+| `create_library` con descripción y dos VIs, listada en un `.lvproj` nuevo | 30 s (la primera llamada arranca LabVIEW) |
+| `add_to_library`: un VI como **privado**, en una carpeta nueva | 15 s |
+| `move_to_library_folder` | 12 s |
+| `remove_from_library` (el VI privado; su carpeta, ya vacía, también se quita) | 12 s |
+| `create_lunit_test_class` | 13 s |
+| `add_lunit_test_methods`: dos métodos, uno llama a un miembro de librería | 28 s |
+| `run_lunit_tests`: `tests 2, failures 0` | 10 s |
+| VI de prueba Caraya con dos casos (`generate_vi`) | 8 s |
+| `create_caraya_runner` | 7 s |
+| `run_caraya_tests`: `tests 2, failures 0` | 9 s |
+| **Total**: 41 llamadas a LabVIEW, una sola instancia de LabVIEW en todo momento | **144 s** |
+
+Después se rompieron las dos suites a propósito: LUnit informó `Expected: 39, Actual: 38` en el
+caso roto, Caraya nombró el caso que falló por su etiqueta, y las dos volvieron a verde al
+restaurarlas.
 
 ---
 
@@ -302,6 +387,9 @@ Formato de las entradas de `run_vi`:
 | `run_vi` agota el tiempo | El VI no termina solo (bucle sin condición de parada) |
 | Los VIs aparecen en tu LabVIEW con ventana | Tu LabVIEW (por ejemplo, vía xpra) ya escucha en 3363 y se usa esa instancia. Es normal |
 | `get_flattened_data` | Se está usando el Python del sistema y no `.venv/bin/python` |
+| La primera llamada después de `close_labview` tarda unos 70 s | Tras una sesión que ejecutó LUnit o Caraya, el siguiente LabVIEW sin ventana no contesta la primera vez (medido). `run_cli` lo cierra y reintenta una vez solo |
+| `-350001` "el LabVIEW sin ventana dejó de responder" | LabVIEWCLI arrancó un segundo LabVIEW porque el nuestro no contestaba. Se cerraron las instancias sin ventana; repite la llamada |
+| Un método de prueba o la clase dicen "Refers to a broken LabVIEW class" | Se recompuso un VI miembro fuera de `add_lunit_test_methods`. Vuelve a ejecutar `add_lunit_test_methods` para ese método |
 
 ## 9. Limitaciones
 
@@ -309,11 +397,13 @@ Formato de las entradas de `run_vi`:
   diagrama nuevo (`tidy_diagram`), pero se pierden la disposición y las decoraciones hechas a
   mano. Siempre se crea una copia `.bak-<fecha>`. Usa git.
 * Todavía no hay soporte para:
-  * librerías `.lvlib`;
   * DQMH;
-  * VIs miembro con terminales de clase (métodos, overrides);
-  * frameworks de pruebas, salvo Unit Test Framework con `run_unit_tests`;
+  * VIs miembro con terminales de clase (métodos, overrides) y, por tanto, pruebas LUnit o
+    Caraya de accessors de clases (la ruta de Zühlke con *placeholders* y *swap*);
+  * VI Tester;
   * documentación Word.
+* `add_to_library` no re-enlaza los VIs de fuera de la librería que llaman a lo que se metió;
+  ábrelos y guárdalos después.
 
   Los auxiliares de Zühlke para todo eso existen; cada uno es una entrada más en `GENERIC` y
   su herramienta.
