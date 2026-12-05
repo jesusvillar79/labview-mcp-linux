@@ -15,7 +15,7 @@ Linux**.
 > * the documentation.
 >
 > This guide only explains how that work was connected to LabVIEW on Linux. The bridge is
-> about 2,600 lines of our own code. It drives about 57,000 lines of Zühlke's code, which
+> about 3,400 lines of our own code. It drives about 57,000 lines of Zühlke's code, which
 > are used unchanged.
 
 ---
@@ -162,7 +162,8 @@ This produces two helpers:
 
 * It uses the `mcp` SDK 2.3. In version 2, `FastMCP` became
   `from mcp.server.mcpserver import MCPServer`.
-* It has 39 tools (19 at first, 8 more in phase 1, §4.6, and 12 in phase 2, §4.7):
+* It has 40 tools (19 at first, 8 more in phase 1, §4.6, 12 in phase 2, §4.7, and 1 in
+  phase 3, §4.8):
   * **text tools** (AIXML, lint, skeletons, reference) work without LabVIEW;
   * **execution tools** (`generate_vi`, `check_vi`, `run_vi`, `mass_compile`) use
     LabVIEW;
@@ -201,7 +202,8 @@ This produces two helpers:
 | `lvai_move_to_folder` (for a library) | `move_to_library_folder` |
 | `lvai_lunit_add_test_method`, `lvai_run_lunit_tests` | `add_lunit_test_methods`, `run_lunit_tests` (plus `create_lunit_test_class`, `lunit_method_template`) |
 | `lvai_generate_caraya_test_runner`, `lvai_run_caraya_tests` | `create_caraya_runner`, `run_caraya_tests` (plus `caraya_test_template`) |
-| DQMH, VI Tester, class methods (and tests that need them), Word | **not yet available** |
+| `labview-doc-generator` agent (Word documentation) | `document_labview` (the whole agent as one tool) |
+| DQMH, VI Tester, class methods (and tests that need them) | **not yet available** |
 
 
 ### 4.6 Phase 1: a generic adapter, icons, endless VIs and LVOOP classes
@@ -324,7 +326,7 @@ Measured on LabVIEW 2026 Community for Linux, from an empty folder:
 | `add_to_library`: one VI as **private**, into a new folder | 15 s |
 | `move_to_library_folder` | 12 s |
 | `remove_from_library` (the private VI; its now-empty folder goes too) | 12 s |
-| `create_lunit_test_class` | 13 s |
+| `create_lunit_test_class` | 9 s |
 | `add_lunit_test_methods`: two methods, one calling a library member | 28 s |
 | `run_lunit_tests`: `tests 2, failures 0` | 10 s |
 | Caraya test VI with two cases (`generate_vi`) | 8 s |
@@ -335,6 +337,64 @@ Measured on LabVIEW 2026 Community for Linux, from an empty folder:
 Both suites were then broken on purpose: LUnit reported `Expected: 39, Actual: 38` for the
 broken case, Caraya named the failing case by its label, and both were green again once
 restored.
+
+### 4.8 Phase 3: Word documentation
+
+On Windows, Zühlke's plugin documents code with an **agent** (`labview-doc-generator`): Claude
+follows a long recipe, calls about one tool per VI, writes a data JSON and runs Zühlke's
+Python generator `generate_labview_doc.py`, which builds the `.docx` with `python-docx`. Here
+the whole recipe is one tool, `document_labview`, because the server is already Python:
+
+```mermaid
+flowchart LR
+    T[".lvlib / .lvclass /<br/>.lvproj / folder"] --> P["lvdoc.py<br/>structure, scope,<br/>classes, parents"]
+    P --> X["vi2aixml (pylabview)<br/>descriptions, terminals,<br/>dynamic dispatch<br/>in parallel, no LabVIEW"]
+    P --> I["lvmcp_print_docs.vi<br/>Print.VI To HTML<br/>one LabVIEW call"]
+    X --> J["data JSON"]
+    I -- "connector pane + icon PNG" --> J
+    J --> G["generate_labview_doc.py<br/>(Zühlke, unchanged)"]
+    G -- "diagrams: SVG to PNG" --> C["Chrome / Chromium<br/>headless"]
+    G --> D[".docx"]
+    D -. "pdf=true" .-> L["LibreOffice (UNO)<br/>TOC updated, .pdf"]
+```
+
+| Step | Zühlke (Windows agent) | Here |
+|---|---|---|
+| Structure and access scope | The agent parses the XML | `lvdoc.py` with the same rules: an item's own scope wins over its folder's; class members use `NI.ClassItem.MethodScope`; a member of a non-public library or class is not public |
+| Parents | `Parent Libraries` block or decoded `ParentClassLinkInfo` | the same; a parent outside the target is drawn as an external class |
+| Descriptions, terminals | `lvai_convert_vi_to_aixml`, one call per VI | `vi2aixml` offline, **8 VIs in parallel**; dynamic dispatch from `connection="dynamic"` |
+| Icon and connector pane | Zühlke's `lvdoc_print.vi` (method `Print.VI To HTML`), one run per VI | own helper `helpers-src/lvmcp_print_docs.xml`: the same method in a For Loop, **all VIs in one LabVIEW call** |
+| Missing descriptions | the agent writes them | the tool lists them (`withoutDescription`); Claude writes them and calls again with `descriptions`, and they are marked as derived |
+| Diagrams | Edge or Chrome on Windows | Chrome or Chromium on Linux (`--browser`), found on the `PATH` |
+| Languages | `en`, `de` | `en`, `de` and **`es`** (Spanish labels passed as `labels`) |
+| PDF | – | `pdf=true`: LibreOffice without a window, with its own profile, updates the table of contents and exports a PDF |
+
+What was found:
+
+* **`Print.VI To HTML` works on Linux** in a headless LabVIEW: `<name>c.png` is the connector
+  pane with the icon inside and the terminal names around it.
+* NI's standard text on `error in` / `error out` (with `<B>` tags) is the same on every VI;
+  it is dropped from the terminal table. Other HTML tags are removed.
+* A class terminal exports as `ref{UDClassInst}` without the class name; for a dispatch
+  terminal the owning class is shown.
+* Reading VIs is the slow part (pylabview, 1 to 4 s per VI); running 8 exports at once is what
+  makes a large library practical. LabVIEW prints about one VI per second.
+* The `.docx` has a real Word TOC field. Word fills it when the file opens; LibreOffice needs
+  *Tools > Update > Update All*, or use `pdf=true`.
+
+Measured on LabVIEW 2026 Community for Linux:
+
+| Target | Result | Time |
+|---|---|---|
+| Demo `.lvproj`: a library (2 public VIs, 1 private) and two classes with accessors, Spanish, with PDF | 6 pages, 4 connector panes, UML with dynamic dispatch in italics | 13 s |
+| The library alone, English, one description supplied | marked "(derived)" | 5 s |
+| The child class alone, German | parent drawn as an external class | 6 s |
+| The folder, `include_images=false` (no LabVIEW) | library found inside the folder | 2 s |
+| JKI `Caraya.lvlib` from `vi.lib`: 214 public VIs, 179 non-public, 34 classes, English, with PDF | 100 pages, 214 connector panes, every heading unique (repeated names such as `Export.vi` get their class); warning: UML at 13 %, structure at 33 % | VIs read in 102 s (8 at once; about 8 min one by one), LabVIEW prints for about 6 min, so about 8 min in total |
+
+A large library gives a large document: Zühlke's generator shrinks the diagrams to fit the
+page, and below 35 % the tool returns `warnings` suggesting to document the sub-libraries or
+classes separately.
 
 ---
 
@@ -391,6 +451,8 @@ Ask Claude in your own words:
   checks the result.
 * *"Explain what `~/Documents/LabVIEW/my_vi.vi` does."* This uses `vi_to_aixml`.
 * *"Why is this VI broken?"* This uses `check_vi`.
+* *"Document `Calc.lvlib` in Spanish, with a PDF."* This uses `document_labview`, and a
+  second call with `descriptions` if some VIs have none.
 
 `run_vi` input format:
 
@@ -414,6 +476,8 @@ Ask Claude in your own words:
 | `get_flattened_data` | The system Python is being used instead of `.venv/bin/python` |
 | The first call after `close_labview` takes about 70 s | After a session that ran LUnit or Caraya, the next headless LabVIEW does not answer the first time (measured). `run_cli` closes it and retries once by itself |
 | `-350001` "the headless LabVIEW stopped responding" | LabVIEWCLI started a second LabVIEW because ours stopped answering. The headless instances were closed; repeat the call |
+| `document_labview`: "hace falta Google Chrome o Chromium" | Install Chrome or Chromium; the diagrams are drawn by a headless browser |
+| `document_labview`: the table of contents is empty | Expected in LibreOffice: *Tools > Update > Update All*, or `pdf=true`. Word fills it on open |
 | A test method or class shows "Refers to a broken LabVIEW class" | A member VI was recomposed outside `add_lunit_test_methods`. Run `add_lunit_test_methods` again for that method |
 
 ## 9. Limitations
@@ -425,8 +489,7 @@ Ask Claude in your own words:
   * DQMH;
   * class member VIs with class-typed terminals (methods, overrides), and therefore LUnit or
     Caraya tests of class accessors (Zühlke's placeholder + swap route);
-  * VI Tester;
-  * Word docs.
+  * VI Tester.
 * `add_to_library` does not relink VIs outside the library that call the items moved in;
   open and save those callers afterwards.
 

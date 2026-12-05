@@ -27,7 +27,7 @@ se comunica con LabVIEW mediante un add-on gRPC de Windows.
 
 Este repositorio solo añade un **puente fino para Linux**:
 
-* son **≈ 2 600 líneas** de Python y shell;
+* son **≈ 3 400 líneas** de Python y shell;
 * usa **sin modificar** el motor de Zühlke, que tiene **≈ 57 000 líneas** de Python;
 * cambia la capa exclusiva de Windows por `LabVIEWCLI`, la herramienta de línea de
   comandos de NI;
@@ -36,8 +36,9 @@ Este repositorio solo añade un **puente fino para Linux**:
 | | Autor |
 |---|---|
 | Motor pylabview (`vi2aixml`, `aixml2vi`), catálogo de *parts*, documentación AIXML, plantillas y *lint* | **Zühlke** (basado en [mefistotelis/pylabview](https://github.com/mefistotelis/pylabview)) |
-| Los VIs auxiliares (ejecutar, estado, clases, interfaces, accessors, librerías, LUnit, iconos, ordenar diagrama, ejecutar N ms), la forma de las pruebas LUnit y Caraya y su runner, y el orden de pasos que necesitan (proyecto desechable, VI portador de campos, reiniciar antes de los métodos LUnit, verificar en el archivo) | **Zühlke** |
-| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI`, paso de la orquestación a Python e instalador | este repositorio |
+| Los VIs auxiliares (ejecutar, estado, clases, interfaces, accessors, librerías, LUnit, iconos, ordenar diagrama, ejecutar N ms), la forma de las pruebas LUnit y Caraya y su runner, y el orden de pasos que necesitan (proyecto desechable, VI portador de campos, verificar en el archivo) | **Zühlke** |
+| La documentación Word: el generador `generate_labview_doc.py` (maquetación, diagramas de estructura y UML, `.docx`) y la receta detrás (reglas de ámbito, padres, despacho dinámico desde la exportación, icono y panel de conectores con `Print.VI To HTML`) | **Zühlke** |
+| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI`, paso de la orquestación a Python (incluido el agente de documentación, como una sola herramienta), exportación a PDF con LibreOffice e instalador | este repositorio |
 
 El motor **no se redistribuye aquí**. `setup.sh` lo descarga del release oficial de
 Zühlke, fijado en la versión v3.3.6. Si Zühlke publica soporte oficial para Linux, usa
@@ -52,7 +53,7 @@ Instruments (Emerson).
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>39 herramientas"]
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>40 herramientas"]
 
     subgraph Z["Zühlke labview-mcp v3.3.6 - sin cambios, MIT"]
         E["motor pylabview<br/>vi2aixml / aixml2vi"]
@@ -115,6 +116,8 @@ Requisitos:
 * LabVIEW 2026 para Linux, Community o Professional, con los ejemplos y el paquete
   `ni-labview-command-line-interface`.
 * Python ≥ 3.10, `curl` y `unzip`.
+* Para la documentación Word: Google Chrome o Chromium (dibuja los diagramas); LibreOffice
+  solo para el PDF opcional.
 * Claude Code.
 
 ```bash
@@ -168,13 +171,14 @@ claude plugin disable labview-mcp@zuehlke-labview
 | `move_to_library_folder` | Mueve miembros de la librería a una carpeta virtual (la crea si no existe) | sí |
 | `remove_from_library` | Saca VIs de una librería; los archivos se quedan | sí |
 | `describe_library` | Lee una `.lvlib`: descripción, carpetas, miembros, public/private | no |
-| `create_lunit_test_class` | Crea la clase de casos de prueba LUnit y reinicia el LabVIEW sin ventana (evita el error 1562) | sí |
+| `create_lunit_test_class` | Crea la clase de casos de prueba LUnit (hija de `Test Case.lvclass` de LUnit) | sí |
 | `lunit_method_template` | Plantilla AIXML de un método de prueba LUnit | no |
 | `add_lunit_test_methods` | Convierte AIXML en métodos de prueba de la clase (componer, cambiar los terminales a la clase, añadir como miembros, comprobar) | sí |
 | `run_lunit_tests` | Ejecuta una suite LUnit y devuelve el informe JUnit caso por caso (Expected/Actual si falla) | sí |
 | `caraya_test_template` | Plantilla AIXML de un VI de prueba Caraya | no |
 | `create_caraya_runner` | Genera el VI runner de una suite Caraya (rutas de las pruebas relativas al runner) | sí |
 | `run_caraya_tests` | Ejecuta el runner y devuelve el informe JUnit por suite y caso | sí |
+| `document_labview` | **Documentación Word** (`.docx`) de una `.lvlib`, `.lvclass`, `.lvproj` o carpeta: diagrama de estructura con el ámbito de acceso, diagrama UML de clases, índice y una sección por VI público con el icono y el panel de conectores dibujados por LabVIEW, su descripción y la tabla de terminales. En inglés, español o alemán; PDF opcional | opcional |
 | `mass_compile` | Compila una carpeta | sí |
 | `run_vi_analyzer` | Ejecuta VI Analyzer, si está instalado | sí |
 | `run_unit_tests` | Ejecuta las pruebas de Unit Test Framework y genera un informe JUnit | sí |
@@ -197,16 +201,19 @@ Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**,
 * **Editar un VI es regenerarlo.** Ahora se conserva el icono y LabVIEW puede ordenar el
   diagrama nuevo, pero no se mantiene la disposición ni las decoraciones que hiciste a mano.
   Siempre se guarda una copia `.bak-<fecha>`; conviene usar git.
-* **Todavía no:** DQMH, pruebas VI Tester, documentación en Word y métodos (VIs miembro con
+* **Todavía no:** DQMH, pruebas VI Tester y métodos (VIs miembro con
   terminales de clase); por eso las pruebas LUnit/Caraya de **accessors de clases** (la ruta de
   Zühlke con *placeholders* y *swap*) aún no están portadas. Las pruebas de VIs normales y de
   miembros de librerías sí funcionan. Los auxiliares de Zühlke para todo eso existen y se pueden
   añadir con el mismo adaptador general (`build_helpers.py`, `GENERIC`).
 * `add_to_library` no re-enlaza los VIs de **fuera** de la librería que llaman a lo que metiste:
   ábrelos y guárdalos después (el plugin de Zühlke sí hace ese paso).
-* LUnit necesita reiniciar LabVIEW después de crear la clase de prueba.
-  `create_lunit_test_class` lo hace con el LabVIEW sin ventana; si tienes tu LabVIEW con ventana
-  abierto, reinícialo tú.
+* En Windows, LUnit puede dar el error 1562 (clase bloqueada) hasta reiniciar LabVIEW. En Linux
+  no pasó; `add_lunit_test_methods` reinicia el LabVIEW sin ventana solo si aparece.
+* Documentación Word: las definiciones de tipo (`.ctl`) se listan pero no se documentan una por
+  una, y no se dibuja el icono de la propia librería (igual que en Zühlke). Las descripciones que
+  faltan se informan y Claude puede dárselas en una segunda llamada; el documento las marca como
+  deducidas.
 * Si ya tienes LabVIEW abierto con ventana, también escucha en el puerto 3363 y las
   herramientas usarán esa instancia.
 
