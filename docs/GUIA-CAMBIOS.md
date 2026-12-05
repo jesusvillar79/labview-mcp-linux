@@ -8,7 +8,7 @@ Guía y resumen de los cambios: de **Zühlke labview-mcp**, que solo funciona en
 > **El mérito es de Zühlke.** El motor que entiende los VIs, el formato AIXML, los VIs
 > auxiliares y la documentación son trabajo de
 > [Zühlke labview-mcp](https://github.com/Zuehlke/labview-mcp) (MIT). Esta guía explica
-> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 3 400 líneas propias frente a
+> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 4 400 líneas propias frente a
 > unas 57 000 de Zühlke, que se usan sin modificar.
 
 ---
@@ -140,7 +140,7 @@ Con eso se obtienen:
 
 * SDK `mcp` 2.3. En la versión 2 `FastMCP` pasó a llamarse
   `from mcp.server.mcpserver import MCPServer`.
-* Tiene 40 herramientas (19 al principio, 8 más en la fase 1, §4.6, 12 en la fase 2, §4.7, y 1 en la fase 3, §4.8), que se agrupan así:
+* Tiene 47 herramientas (19 al principio, 8 más en la fase 1, §4.6, 12 en la fase 2, §4.7, 1 en la fase 3, §4.8, y 7 en la fase 4, §4.9), que se agrupan así:
   * Las de texto (AIXML, *lint*, plantillas y referencia) funcionan sin LabVIEW.
   * Las de ejecución (`generate_vi`, `check_vi`, `run_vi` y `mass_compile`) usan LabVIEW.
   * También hay herramientas de búsqueda: ejemplos, `vi.lib` y una caché de ejemplos
@@ -176,7 +176,12 @@ Con eso se obtienen:
 | `lvai_lunit_add_test_method`, `lvai_run_lunit_tests` | `add_lunit_test_methods`, `run_lunit_tests` (y `create_lunit_test_class`, `lunit_method_template`) |
 | `lvai_generate_caraya_test_runner`, `lvai_run_caraya_tests` | `create_caraya_runner`, `run_caraya_tests` (y `caraya_test_template`) |
 | Agente `labview-doc-generator` (documentación Word) | `document_labview` (todo el agente en una herramienta) |
-| DQMH, VI Tester, métodos de clase (y las pruebas que los necesitan) | **No disponible todavía** |
+| `lvai_dqmh_new_module` | `create_dqmh_module` |
+| `lvai_dqmh_new_event` (un evento o un lote) | `add_dqmh_events` (siempre una lista) |
+| `lvai_dqmh_place_handler` | `place_dqmh_handler` |
+| `lvai_dqmh_remove_event`, `lvai_dqmh_rename_event`, `lvai_dqmh_remove_do_something` | `remove_dqmh_event`, `rename_dqmh_event`, `remove_dqmh_do_something` |
+| leer un módulo (varias respuestas `lvai_dqmh_*`) | `describe_dqmh_module` (sin LabVIEW) |
+| Datos del módulo DQMH, pruebas unitarias, plantillas, convertir y duplicar eventos, renombrar módulos; VI Tester; métodos de clase (y las pruebas que los necesitan) | **No disponible todavía** |
 
 
 ### 4.6 Fase 1: adaptador general, iconos, VIs que no terminan y clases LVOOP
@@ -372,6 +377,101 @@ Una librería grande da un documento grande: el generador de Zühlke encoge los 
 que quepan en la página, y por debajo del 35 % la herramienta devuelve `warnings` sugiriendo
 documentar las sub-librerías o clases por separado.
 
+### 4.9 Fase 4: DQMH
+
+DQMH es el framework de Delacor (se instala con VIPM). Cualquier cambio DQMH (un módulo nuevo,
+un evento nuevo) lo hacen **los VIs de scripting de Delacor**, los que están detrás de sus
+diálogos. Zühlke escribió **envoltorios** AIXML que llaman a esos VIs como subVIs, sin diálogo
+(`lvdqmh_*_dqmh7.xml`), y midió lo que dejan sin terminar. Esta fase compone esos envoltorios en
+Linux y pasa a Python la orquestación de alrededor (`lvdqmh.py` y siete herramientas en
+`server.py`).
+
+```mermaid
+sequenceDiagram
+    participant S as server.py
+    participant LV as LabVIEW (sin ventana)
+    participant D as VIs de scripting de Delacor
+    participant P as tu .lvproj
+
+    S->>LV: lvai_open_project (tu proyecto pasa a ser el proyecto ACTIVO)
+    S->>LV: lvdqmh_dirty_members (rechaza si el módulo tiene cambios sin guardar)
+    S->>S: VIs portadores de argumentos (un control por argumento, aixml2vi)
+    S->>LV: lvdqmh_script_new_event_dqmh7 (módulo "Heater.lvlib", portadores)
+    LV->>D: Event Scripter: VIs, .ctl, frame de Main.vi, botón del tester
+    S->>LV: lvdqmh_wire_tester_event, lvdqmh_dirty_members save?=TRUE
+    S->>LV: lvai_close_active_project (guarda el proyecto)
+    S->>P: barrido: quita entradas de auxiliares o portadores que LabVIEW adoptó
+    S->>LV: mcp_exec_state de Main.vi y del tester
+```
+
+| Paso | Zühlke (Windows) | Aquí |
+|---|---|---|
+| Construir los envoltorios | los genera LabVIEW por gRPC la primera vez que una herramienta los necesita | `build_helpers.py` los compone con pylabview buscando los VIs de Delacor en `LabVIEW/project/Delacor/DQMH`; **solo si DQMH está instalado** |
+| Seis sub-envoltorios (`close_modules`, `pick_event`, `find_testers`, `lvbd_fill_unwired_inputs`, `lvbd_connect_by_names`, `lvbd_splice_by_names`) | se componen tal cual | igual, compuestos **primero y sin cambios**: los otros envoltorios los llaman por nombre con su propio conector |
+| Entradas dentro de frames de un case o de bucles | se ponen por nombre con VI Server, estén donde estén | el adaptador general ahora saca ese control al diagrama raíz y añade túneles hasta donde estaba (`hoist_nested_controls`) |
+| Entradas enum (`Event Type`, `Request Scoping`) | texto | XML `<EW>` para `Unflatten From XML`; las herramientas aceptan el nombre o el índice |
+| Proyecto activo | el usuario lo abre con `lvai_open_file` | cada herramienta abre **tu** `.lvproj`, trabaja, guarda los miembros sucios del módulo y lo vuelve a cerrar |
+| Argumentos y respuesta | lista JSON de `{name, type}` | listas `tipo.nombre`, el mismo formato que los campos de una clase (`"double.Setpoint,string.Unit"`) |
+| Plan de cableado del handler | `DqmhFrameTools.Plan` (C#) | `lvdqmh.plan` (Python), mismas reglas; los campos de datos del módulo aún no |
+
+Lo que se encontró:
+
+* Delacor identifica un módulo por su **librería**: `Heater` responde `Module Index -1` y
+  `Heater.lvlib` funciona. Quitar y renombrar nombran el evento **con** `.vi` (`Overheated.vi`);
+  un evento nuevo y el nombre nuevo de un renombrado van **sin** él.
+* El adaptador general pasa **todas** las entradas, así que se pierden los valores por defecto de
+  los envoltorios. Las herramientas pasan explícitamente los de Zühlke (`Arg Source Class` =
+  `NamedUnbundler`, `Reply Sink Class` = `NamedBundler`, `Merge Sink Class` = `Bundler`,
+  `Dry Run`).
+* Tras un evento quedan miembros sin guardar (`Request Events--cluster.ctl`, `Start Module.vi`,
+  `Obtain Broadcast Events for Registration.vi`). El *Match Pattern* de LabVIEW no admite `|`,
+  así que el módulo y su tester se guardan con dos patrones, `^Heater\.lvlib:` y
+  `^Test Heater API\.vi$`; nunca se guarda nada de fuera del módulo.
+* Un `.lvproj` escribe las URL relativas al **archivo**, no a su carpeta:
+  `../Libraries/Heater/...` empieza quitando el nombre del archivo.
+* Delacor borra los portadores después de cada evento, así que cada evento usa unos nuevos. El
+  barrido del proyecto no encontró nada que quitar en estas pruebas, pero se queda: Zühlke vio en
+  Windows portadores y auxiliares adoptados en el `.lvproj`.
+* Un **Request and Wait for Reply** deja Main.vi roto (`Merge Errors` y `Bundle By Name` con un
+  terminal sin cablear) hasta que `place_dqmh_handler` rellena el frame: el `error out` del
+  handler va al campo `error` de la respuesta y a Merge Errors.
+* Un **Broadcast con argumentos** deja en Main.vi una llamada suelta `#CodeNeeded` con sus
+  entradas sin cablear, y DQMH 7 añade al tester un frame cuyo `Format Into String` queda sin
+  cablear: los dos rotos hasta que quien escribe el módulo decida dónde se emite. Zühlke tampoco
+  lo automatiza; las herramientas lo dicen en `completionNeeded`.
+* **Quitar** un evento borra sus archivos pero no sus huellas: la llamada suelta del broadcast en
+  Main.vi (que ahora apunta a un VI que falta), un case de eventos sin evento, el frame del
+  tester. Incluso quitar un Request normal dejó roto el Main.vi y el tester de Pump, que eran
+  ejecutables. Las herramientas leen Main.vi y el tester antes y después, y solo dan
+  `completionNeeded` cuando se rompieron en esa llamada.
+* **Renombrar** cambia el nombre de los VIs y `.ctl`, pero el frame del mensaje mantiene el
+  selector viejo; `place_dqmh_handler` encuentra el frame por el nombre viejo.
+
+Medido con LabVIEW 2026 Community para Linux y DQMH 7.1.2:
+
+| Paso | Resultado | Tiempo |
+|---|---|---|
+| `create_dqmh_module` Heater, Singleton, con Do Something, proyecto vacío creado | 60 archivos; Main.vi y tester ejecutables; el `.lvproj` recibe las carpetas *Modules* y *Testers* | 108 s |
+| `create_dqmh_module` Pump, sin Do Something | Main.vi y tester ejecutables | 147 s |
+| `add_dqmh_events`: Request (`double.Setpoint,string.Unit`), Request and Wait for Reply (respuesta `double.Temperature`), Broadcast (`double.Temperature`) | 2 + 3 + 2 archivos nuevos, tester cableado para `Setpoint` y `Unit`; `completionNeeded` por los dos handlers, la llamada suelta del broadcast y su frame en el tester | 89 s |
+| `add_dqmh_events`: Request `Set Speed` + Request and Wait for Reply `Get Speed` | Main.vi roto solo por el frame de la respuesta; tester ejecutable | 75 s |
+| `place_dqmh_handler` con `dry_run` | plan: argumentos `Setpoint`, `Unit`; cadena de error en serie; aviso por una salida de más del handler | 34 s |
+| `place_dqmh_handler` Set Speed y luego Get Speed | handler dentro del frame, texto `#CodeNeeded` borrado; tras Get Speed, **Main.vi ejecutable** | 46 s, 51 s |
+| Un VI llamador (`generate_vi`) que llama a `Pump.lvlib:Start Module.vi`, `Synchronize Module Events.vi`, `Set Speed.vi`, `Get Speed.vi`, `Stop Module.vi` | `Speed = 1450` (el valor del handler), `timed out? = false`, sin error | `run_vi`, unos segundos |
+| `remove_dqmh_event` Overheated (Broadcast) | 2 archivos borrados, librería guardada; Main.vi y tester siguen rotos (restos de Delacor) | 50 s |
+| `rename_dqmh_event`, `remove_dqmh_do_something` | 2 archivos renombrados; 8 archivos de Do Something borrados; sin errores nuevos | 50 s cada uno (en la instalación limpia) |
+| `describe_dqmh_module` (19 VIs de la API, sin caché) | tipo, argumentos y respuesta de cada evento, origen framework / example / user | 15 s |
+| Instalación limpia: `setup.sh` en una copia nueva y después módulo Mixer, Request + Request and Wait for Reply, dos handlers, VI llamador, Remove Do Something y renombrar | 27 auxiliares (15 DQMH) en 2 min 59 s, mismo manifiesto; Main.vi y tester ejecutables en todo momento; el módulo devuelve `Rate = 3.5`; el `.lvproj` solo lista el módulo y su tester | módulo 117 s, eventos 63 s, handlers 40 s cada uno, ejecución del llamador 4 s |
+
+Controles negativos (todos rechazados antes de cualquier scripting, salvo donde se indica): un
+nombre de evento que ya existe, un nombre con `/`, un tipo de evento desconocido, un Round Trip
+sin el nombre de su broadcast, una respuesta en un Request normal, un argumento `cluster`, un
+módulo que el proyecto no lista, una carpeta de módulo que ya existe, un tipo de módulo
+desconocido (la respuesta lista `Singleton` y `Cloneable`, leídos del catálogo de Delacor),
+quitar un evento que no existe, renombrar con un nombre ya usado; y con LabVIEW: un frame que no
+existe (la respuesta lista los frames), un frame que ya tiene un subVI y un handler cuya entrada
+`Speed` no es un argumento del mensaje (`Count`).
+
 ---
 
 ## 5. LabVIEW Community Edition
@@ -402,6 +502,8 @@ Linux**, versión 26.3.1, paquete `ni-labview-2026-community`. En ese paquete
 * LabVIEW 2026 para Linux (Community o Professional), con *Examples* y LabVIEWCLI.
 * Python ≥ 3.10 con `venv`, además de `curl` y `unzip`.
 * Claude Code.
+* Opcional: DQMH 7.x con VIPM, instalado **antes** de `setup.sh` (o vuelve a ejecutarlo
+  después), para las herramientas DQMH.
 
 ```bash
 git clone https://github.com/jesusvillar79/labview-mcp-linux.git ~/labview-mcp-linux
@@ -429,6 +531,10 @@ Pídeselo a Claude con tus palabras:
 * «¿Por qué está roto este VI?». Usa `check_vi`.
 * «Documenta `Calc.lvlib` en español, con PDF». Usa `document_labview`, y una segunda
   llamada con `descriptions` si a algunos VIs les falta la descripción.
+* «En `~/App/App.lvproj`, crea un módulo DQMH Pump con una petición Set Speed (double Speed)
+  y una petición con respuesta Get Speed que devuelva la velocidad». Usa
+  `create_dqmh_module`, `add_dqmh_events`, `generate_vi` para los dos handlers,
+  `place_dqmh_handler` y `check_vi` de Main.vi.
 
 Formato de las entradas de `run_vi`:
 * Escalares, booleanos, paths y enums: como texto.
@@ -453,6 +559,10 @@ Formato de las entradas de `run_vi`:
 | `-350001` "el LabVIEW sin ventana dejó de responder" | LabVIEWCLI arrancó un segundo LabVIEW porque el nuestro no contestaba. Se cerraron las instancias sin ventana; repite la llamada |
 | `document_labview`: "hace falta Google Chrome o Chromium" | Instala Chrome o Chromium; los diagramas los dibuja un navegador sin ventana |
 | `document_labview`: el índice sale vacío | Es normal en LibreOffice: *Herramientas > Actualizar > Actualizar todo*, o usa `pdf=true`. Word lo rellena al abrir |
+| Herramienta DQMH: "DQMH no está disponible" | DQMH no está instalado, o se instaló después de `setup.sh`. Instálalo con VIPM y vuelve a ejecutar `./setup.sh` |
+| Herramienta DQMH: "el módulo tiene cambios sin guardar" | Un VI del módulo tiene cambios sin guardar (a menudo en tu LabVIEW con ventana). Guárdalo o descártalo y repite |
+| `place_dqmh_handler`: "los nombres del handler no casan" | `problems` lista cada entrada del handler que no es un argumento y cada campo de respuesta sin una salida con ese nombre. Cambia los nombres de los controles e indicadores del handler |
+| Main.vi o el tester rotos tras `add_dqmh_events` o `remove_dqmh_event` | Lee `completionNeeded`: falta poner un handler, falta emitir un broadcast o hay que borrar restos de Delacor (§4.9) |
 | Un método de prueba o la clase dicen "Refers to a broken LabVIEW class" | Se recompuso un VI miembro fuera de `add_lunit_test_methods`. Vuelve a ejecutar `add_lunit_test_methods` para ese método |
 
 ## 9. Limitaciones
@@ -460,8 +570,11 @@ Formato de las entradas de `run_vi`:
 * **Editar es regenerar.** Se conserva el icono (`keep_icon`) y LabVIEW puede ordenar el
   diagrama nuevo (`tidy_diagram`), pero se pierden la disposición y las decoraciones hechas a
   mano. Siempre se crea una copia `.bak-<fecha>`. Usa git.
+* DQMH (§4.9): Delacor deja trabajo sin terminar tras un Broadcast con argumentos, al quitar y
+  al renombrar, y las herramientas lo informan como `completionNeeded`. Aún no están portados los
+  campos de datos del módulo, las pruebas unitarias, las plantillas, convertir o duplicar
+  eventos, los helper loops, el tester RT ni renombrar o duplicar un módulo.
 * Todavía no hay soporte para:
-  * DQMH;
   * VIs miembro con terminales de clase (métodos, overrides) y, por tanto, pruebas LUnit o
     Caraya de accessors de clases (la ruta de Zühlke con *placeholders* y *swap*);
   * VI Tester.

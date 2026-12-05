@@ -27,7 +27,7 @@ se comunica con LabVIEW mediante un add-on gRPC de Windows.
 
 Este repositorio solo añade un **puente fino para Linux**:
 
-* son **≈ 3 400 líneas** de Python y shell;
+* son **≈ 4 400 líneas** de Python y shell;
 * usa **sin modificar** el motor de Zühlke, que tiene **≈ 57 000 líneas** de Python;
 * cambia la capa exclusiva de Windows por `LabVIEWCLI`, la herramienta de línea de
   comandos de NI;
@@ -38,7 +38,9 @@ Este repositorio solo añade un **puente fino para Linux**:
 | Motor pylabview (`vi2aixml`, `aixml2vi`), catálogo de *parts*, documentación AIXML, plantillas y *lint* | **Zühlke** (basado en [mefistotelis/pylabview](https://github.com/mefistotelis/pylabview)) |
 | Los VIs auxiliares (ejecutar, estado, clases, interfaces, accessors, librerías, LUnit, iconos, ordenar diagrama, ejecutar N ms), la forma de las pruebas LUnit y Caraya y su runner, y el orden de pasos que necesitan (proyecto desechable, VI portador de campos, verificar en el archivo) | **Zühlke** |
 | La documentación Word: el generador `generate_labview_doc.py` (maquetación, diagramas de estructura y UML, `.docx`) y la receta detrás (reglas de ámbito, padres, despacho dinámico desde la exportación, icono y panel de conectores con `Print.VI To HTML`) | **Zühlke** |
-| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI`, paso de la orquestación a Python (incluido el agente de documentación, como una sola herramienta), exportación a PDF con LibreOffice e instalador | este repositorio |
+| DQMH: los envoltorios de los VIs de scripting de Delacor (módulo nuevo, eventos, cableado del tester, poner un handler en un frame de mensaje), las reglas de los tipos de evento, el plan que cablea un handler por nombre y las mediciones de lo que Delacor deja sin terminar | **Zühlke** |
+| El scripting de DQMH en sí (plantillas, Event Scripter) | **Delacor** (DQMH 7.x, lo instalas tú con VIPM) |
+| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI` (ahora también saca controles de dentro de estructuras), paso de la orquestación a Python (incluido el agente de documentación, como una sola herramienta, y las herramientas DQMH), exportación a PDF con LibreOffice e instalador | este repositorio |
 
 El motor **no se redistribuye aquí**. `setup.sh` lo descarga del release oficial de
 Zühlke, fijado en la versión v3.3.6. Si Zühlke publica soporte oficial para Linux, usa
@@ -53,7 +55,7 @@ Instruments (Emerson).
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>40 herramientas"]
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>47 herramientas"]
 
     subgraph Z["Zühlke labview-mcp v3.3.6 - sin cambios, MIT"]
         E["motor pylabview<br/>vi2aixml / aixml2vi"]
@@ -108,6 +110,19 @@ flowchart TD
     X -- "ejecutable" --> R["run_vi<br/>verifica el resultado"]
 ```
 
+Cómo construye Claude un módulo DQMH (el scripting de Delacor trabaja sobre **tu** proyecto,
+que se abre como proyecto activo y se vuelve a cerrar en cada llamada):
+
+```mermaid
+flowchart TD
+    M["create_dqmh_module<br/>plantilla de Delacor, carpetas Modules / Testers"] --> E["add_dqmh_events<br/>VIs portadores de argumentos, Event Scripter,<br/>tester cableado, miembros guardados"]
+    E --> W["Claude escribe un VI handler por petición<br/>entradas = argumentos, salidas = campos de respuesta<br/>generate_vi + run_vi"]
+    W --> P{"place_dqmh_handler<br/>dry_run: plan de cableado por nombre"}
+    P -- "los nombres no casan" --> W
+    P -- "plan correcto" --> F["handler en el frame del mensaje,<br/>texto #35;CodeNeeded borrado, Main.vi guardado"]
+    F --> R["check_vi de Main.vi y ejecutar el módulo<br/>desde un VI llamador con run_vi"]
+```
+
 ## Instalación rápida
 
 Requisitos:
@@ -118,6 +133,8 @@ Requisitos:
 * Python ≥ 3.10, `curl` y `unzip`.
 * Para la documentación Word: Google Chrome o Chromium (dibuja los diagramas); LibreOffice
   solo para el PDF opcional.
+* Para DQMH: DQMH 7.x instalado con VIPM antes de `setup.sh` (los auxiliares DQMH solo se
+  construyen si encuentra DQMH).
 * Claude Code.
 
 ```bash
@@ -178,6 +195,11 @@ claude plugin disable labview-mcp@zuehlke-labview
 | `caraya_test_template` | Plantilla AIXML de un VI de prueba Caraya | no |
 | `create_caraya_runner` | Genera el VI runner de una suite Caraya (rutas de las pruebas relativas al runner) | sí |
 | `run_caraya_tests` | Ejecuta el runner y devuelve el informe JUnit por suite y caso | sí |
+| `create_dqmh_module` | Módulo **DQMH 7** nuevo (Singleton o Cloneable) con el scripting de Delacor; queda en tu `.lvproj` (se crea si no existe); se verifica que Main.vi y el tester sean ejecutables | sí |
+| `add_dqmh_events` | Añade eventos Request, Broadcast, Request and Wait for Reply o Round Trip, con argumentos y respuesta como listas `tipo.nombre`; cablea el tester; dice lo que queda pendiente (`completionNeeded`) | sí |
+| `place_dqmh_handler` | Pone tu VI handler en el frame del evento dentro de Main.vi y lo cablea **por nombre** (argumentos, campos de respuesta, cadena de error); `dry_run` enseña el plan | sí |
+| `remove_dqmh_event`, `rename_dqmh_event`, `remove_dqmh_do_something` | Quitar y renombrar de Delacor y *Remove Do Something*, con el estado de Main.vi y del tester antes y después | sí |
+| `describe_dqmh_module` | Lee un módulo DQMH: tipo, peticiones y broadcasts con argumentos y respuesta, del framework o tuyos | no |
 | `document_labview` | **Documentación Word** (`.docx`) de una `.lvlib`, `.lvclass`, `.lvproj` o carpeta: diagrama de estructura con el ámbito de acceso, diagrama UML de clases, índice y una sección por VI público con el icono y el panel de conectores dibujados por LabVIEW, su descripción y la tabla de terminales. En inglés, español o alemán; PDF opcional | opcional |
 | `mass_compile` | Compila una carpeta | sí |
 | `run_vi_analyzer` | Ejecuta VI Analyzer, si está instalado | sí |
@@ -201,7 +223,7 @@ Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**,
 * **Editar un VI es regenerarlo.** Ahora se conserva el icono y LabVIEW puede ordenar el
   diagrama nuevo, pero no se mantiene la disposición ni las decoraciones que hiciste a mano.
   Siempre se guarda una copia `.bak-<fecha>`; conviene usar git.
-* **Todavía no:** DQMH, pruebas VI Tester y métodos (VIs miembro con
+* **Todavía no:** pruebas VI Tester y métodos (VIs miembro con
   terminales de clase); por eso las pruebas LUnit/Caraya de **accessors de clases** (la ruta de
   Zühlke con *placeholders* y *swap*) aún no están portadas. Las pruebas de VIs normales y de
   miembros de librerías sí funcionan. Los auxiliares de Zühlke para todo eso existen y se pueden
@@ -214,6 +236,13 @@ Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**,
   una, y no se dibuja el icono de la propia librería (igual que en Zühlke). Las descripciones que
   faltan se informan y Claude puede dárselas en una segunda llamada; el documento las marca como
   deducidas.
+* DQMH: el scripting de Delacor no termina todo, y las herramientas lo informan como
+  `completionNeeded` en vez de esconderlo (Zühlke midió lo mismo en Windows). Un Broadcast con
+  argumentos deja una llamada suelta en Main.vi y un nodo sin cablear en el tester, los dos rotos
+  hasta que decidas dónde lo emite el módulo. **Quitar** un evento deja restos en Main.vi y en el
+  tester. **Renombrar** mantiene el nombre viejo en el frame del mensaje. Los campos de datos del
+  módulo, las pruebas unitarias, las plantillas y renombrar o duplicar módulos aún no están
+  portados.
 * Si ya tienes LabVIEW abierto con ventana, también escucha en el puerto 3363 y las
   herramientas usarán esa instancia.
 
