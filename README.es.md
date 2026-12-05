@@ -27,7 +27,7 @@ se comunica con LabVIEW mediante un add-on gRPC de Windows.
 
 Este repositorio solo añade un **puente fino para Linux**:
 
-* son **≈ 1 600 líneas** de Python y shell;
+* son **≈ 2 600 líneas** de Python y shell;
 * usa **sin modificar** el motor de Zühlke, que tiene **≈ 57 000 líneas** de Python;
 * cambia la capa exclusiva de Windows por `LabVIEWCLI`, la herramienta de línea de
   comandos de NI;
@@ -36,7 +36,7 @@ Este repositorio solo añade un **puente fino para Linux**:
 | | Autor |
 |---|---|
 | Motor pylabview (`vi2aixml`, `aixml2vi`), catálogo de *parts*, documentación AIXML, plantillas y *lint* | **Zühlke** (basado en [mefistotelis/pylabview](https://github.com/mefistotelis/pylabview)) |
-| Los VIs auxiliares (ejecutar, estado, clases, interfaces, accessors, iconos, ordenar diagrama, ejecutar N ms) y el orden de pasos que necesitan (proyecto desechable, VI portador de campos, verificar en el archivo) | **Zühlke** |
+| Los VIs auxiliares (ejecutar, estado, clases, interfaces, accessors, librerías, LUnit, iconos, ordenar diagrama, ejecutar N ms), la forma de las pruebas LUnit y Caraya y su runner, y el orden de pasos que necesitan (proyecto desechable, VI portador de campos, reiniciar antes de los métodos LUnit, verificar en el archivo) | **Zühlke** |
 | Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI`, paso de la orquestación a Python e instalador | este repositorio |
 
 El motor **no se redistribuye aquí**. `setup.sh` lo descarga del release oficial de
@@ -52,7 +52,7 @@ Instruments (Emerson).
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>27 herramientas"]
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>39 herramientas"]
 
     subgraph Z["Zühlke labview-mcp v3.3.6 - sin cambios, MIT"]
         E["motor pylabview<br/>vi2aixml / aixml2vi"]
@@ -163,6 +163,18 @@ claude plugin disable labview-mcp@zuehlke-labview
 | `create_accessors` | VIs accessor de lectura/escritura de cada campo, con el asistente de LabVIEW | sí |
 | `describe_class` | Lee un `.lvclass`: clase o interfaz, padres, miembros, campos y tipos | no |
 | `close_project` | Guarda y cierra el proyecto activo en LabVIEW | sí |
+| `create_library` | Crea una `.lvlib` con `Library.Create` de NI, con descripción y con VIs/clases existentes dentro; la lista en tu `.lvproj` | sí |
+| `add_to_library` | Mete VIs, controles o clases existentes en una librería, opcionalmente en una carpeta virtual y como **privados** | sí |
+| `move_to_library_folder` | Mueve miembros de la librería a una carpeta virtual (la crea si no existe) | sí |
+| `remove_from_library` | Saca VIs de una librería; los archivos se quedan | sí |
+| `describe_library` | Lee una `.lvlib`: descripción, carpetas, miembros, public/private | no |
+| `create_lunit_test_class` | Crea la clase de casos de prueba LUnit y reinicia el LabVIEW sin ventana (evita el error 1562) | sí |
+| `lunit_method_template` | Plantilla AIXML de un método de prueba LUnit | no |
+| `add_lunit_test_methods` | Convierte AIXML en métodos de prueba de la clase (componer, cambiar los terminales a la clase, añadir como miembros, comprobar) | sí |
+| `run_lunit_tests` | Ejecuta una suite LUnit y devuelve el informe JUnit caso por caso (Expected/Actual si falla) | sí |
+| `caraya_test_template` | Plantilla AIXML de un VI de prueba Caraya | no |
+| `create_caraya_runner` | Genera el VI runner de una suite Caraya (rutas de las pruebas relativas al runner) | sí |
+| `run_caraya_tests` | Ejecuta el runner y devuelve el informe JUnit por suite y caso | sí |
 | `mass_compile` | Compila una carpeta | sí |
 | `run_vi_analyzer` | Ejecuta VI Analyzer, si está instalado | sí |
 | `run_unit_tests` | Ejecuta las pruebas de Unit Test Framework y genera un informe JUnit | sí |
@@ -185,9 +197,16 @@ Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**,
 * **Editar un VI es regenerarlo.** Ahora se conserva el icono y LabVIEW puede ordenar el
   diagrama nuevo, pero no se mantiene la disposición ni las decoraciones que hiciste a mano.
   Siempre se guarda una copia `.bak-<fecha>`; conviene usar git.
-* **Todavía no:** librerías `.lvlib`, DQMH, pruebas Caraya/LUnit/VI Tester, documentación en
-  Word y métodos (VIs miembro con terminales de clase). Los auxiliares de Zühlke para todo eso
-  existen y se pueden añadir con el mismo adaptador general (`build_helpers.py`, `GENERIC`).
+* **Todavía no:** DQMH, pruebas VI Tester, documentación en Word y métodos (VIs miembro con
+  terminales de clase); por eso las pruebas LUnit/Caraya de **accessors de clases** (la ruta de
+  Zühlke con *placeholders* y *swap*) aún no están portadas. Las pruebas de VIs normales y de
+  miembros de librerías sí funcionan. Los auxiliares de Zühlke para todo eso existen y se pueden
+  añadir con el mismo adaptador general (`build_helpers.py`, `GENERIC`).
+* `add_to_library` no re-enlaza los VIs de **fuera** de la librería que llaman a lo que metiste:
+  ábrelos y guárdalos después (el plugin de Zühlke sí hace ese paso).
+* LUnit necesita reiniciar LabVIEW después de crear la clase de prueba.
+  `create_lunit_test_class` lo hace con el LabVIEW sin ventana; si tienes tu LabVIEW con ventana
+  abierto, reinícialo tú.
 * Si ya tienes LabVIEW abierto con ventana, también escucha en el puerto 3363 y las
   herramientas usarán esa instancia.
 

@@ -94,10 +94,19 @@ def relative_url(project_path, target):
     return os.path.relpath(os.path.abspath(target), os.path.abspath(project_path)).replace(os.sep, "/")
 
 
+ITEM_TYPES = {".lvclass": "LVClass", ".lvlib": "Library", ".vi": "VI", ".ctl": "VI",
+              ".vim": "VI", ".lvsc": "LVStatechart"}
+
+
+def item_type(path):
+    """Tipo de Item de proyecto/librería según la extensión (None si no se conoce)."""
+    return ITEM_TYPES.get(os.path.splitext(path)[1].lower())
+
+
 def write_project(path, items=()):
-    """Crea un .lvproj mínimo con [(nombre, ruta)] de clases."""
-    entries = "".join('\t\t<Item Name="%s" Type="LVClass" URL="%s"/>\n'
-                      % (_x(n), _x(relative_url(path, p))) for n, p in items)
+    """Crea un .lvproj mínimo con [(nombre, ruta)] (clases, librerías o VIs)."""
+    entries = "".join('\t\t<Item Name="%s" Type="%s" URL="%s"/>\n'
+                      % (_x(n), item_type(p), _x(relative_url(path, p))) for n, p in items)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write("<?xml version='1.0' encoding='UTF-8'?>\n"
@@ -110,32 +119,37 @@ def write_project(path, items=()):
                 '\t</Item>\n</Project>\n' % (lv_version_stamp(), entries))
 
 
-def project_classes(project_path):
-    """Clases que lista un .lvproj: {nombre: ruta absoluta}."""
+def project_items(project_path, types=None):
+    """Elementos con archivo que lista un .lvproj: {nombre: ruta absoluta}."""
     root = ET.parse(project_path).getroot()
     out = {}
     for it in root.iter("Item"):
-        if it.get("Type") == "LVClass" and it.get("URL"):
+        if it.get("URL") and (types is None or it.get("Type") in types):
             out[it.get("Name")] = os.path.normpath(os.path.join(os.path.abspath(project_path),
                                                                 it.get("URL")))
     return out
 
 
-def add_class_to_project(project_path, class_path):
-    """Añade la clase a 'My Computer' del .lvproj (lo crea si no existe). Edición de texto
-    para no reformatear el archivo que LabVIEW escribió."""
-    name = os.path.basename(class_path)
+def project_classes(project_path):
+    """Clases que lista un .lvproj: {nombre: ruta absoluta}."""
+    return project_items(project_path, ("LVClass",))
+
+
+def add_item_to_project(project_path, item_path):
+    """Añade una clase, librería o VI a 'My Computer' del .lvproj (lo crea si no existe).
+    Edición de texto para no reformatear el archivo que LabVIEW escribió."""
+    name = os.path.basename(item_path)
     if not os.path.exists(project_path):
-        write_project(project_path, [(name, class_path)])
+        write_project(project_path, [(name, item_path)])
         return "created"
-    if os.path.abspath(class_path) in project_classes(project_path).values():
+    if os.path.abspath(item_path) in project_items(project_path).values():
         return "already listed"
     text = open(project_path, encoding="utf-8").read()
     m = re.search(r'(<Item Name="My Computer" Type="My Computer">\s*\n)', text)
     if not m:
         raise ValueError("%s no tiene el elemento 'My Computer'" % project_path)
-    entry = '\t\t<Item Name="%s" Type="LVClass" URL="%s"/>\n' % (
-        _x(name), _x(relative_url(project_path, class_path)))
+    entry = '\t\t<Item Name="%s" Type="%s" URL="%s"/>\n' % (
+        _x(name), item_type(item_path), _x(relative_url(project_path, item_path)))
     # después de las Property iniciales de My Computer, antes del primer Item
     pos = m.end()
     props = re.match(r'(?:\s*<Property [^\n]*</Property>\s*\n)*', text[pos:])
@@ -143,6 +157,139 @@ def add_class_to_project(project_path, class_path):
     with open(project_path, "w", encoding="utf-8") as f:
         f.write(text[:pos] + entry + text[pos:])
     return "added"
+
+
+add_class_to_project = add_item_to_project
+
+
+def remove_loose_entries(project_path, item_paths):
+    """Quita del .lvproj las entradas sueltas (de una línea, directamente bajo My Computer)
+    de esos archivos: ahora llegan al proyecto a través de su librería. Devuelve los nombres
+    quitados."""
+    if not os.path.exists(project_path):
+        return []
+    wanted = {os.path.normcase(os.path.abspath(p)) for p in item_paths}
+    lines = open(project_path, encoding="utf-8").read().split("\n")
+    removed, keep, depth = [], [], 0
+    for ln in lines:
+        t = ln.strip()
+        if depth == 2 and t.startswith("<Item ") and t.endswith("/>"):
+            it = ET.fromstring(t)
+            url = it.get("URL")
+            if url and it.get("Type") not in ("Library", "Folder") and os.path.normcase(
+                    os.path.normpath(os.path.join(os.path.abspath(project_path), url))) in wanted:
+                removed.append(it.get("Name"))
+                continue
+        if t.startswith("<Item ") and not t.endswith("/>"):
+            depth += 1
+        elif t.startswith("<Project "):
+            depth = 1
+        elif t == "</Item>":
+            depth -= 1
+        keep.append(ln)
+    if removed:
+        with open(project_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(keep))
+    return removed
+
+
+def _empty_folders(lines):
+    out = set()
+    for i in range(len(lines) - 1):
+        t = lines[i].strip()
+        if t.startswith("<Item ") and 'Type="Folder"' in t and not t.endswith("/>") \
+                and lines[i + 1].strip() == "</Item>":
+            out.add((lines[i].strip(), len(lines[i]) - len(lines[i].lstrip())))
+    return out
+
+
+def remove_from_library_file(lib_path, item_paths):
+    """Quita los <Item> de esos archivos del .lvlib o .lvclass (edición de texto) y las carpetas que
+    quedan vacías por ello. Necesario porque, tras DisconnectFromLibrary, el guardado de la
+    librería de LabVIEW la sigue listando (medido por Zühlke). Devuelve los nombres quitados."""
+    wanted = {os.path.normcase(os.path.abspath(p)) for p in item_paths}
+    text = open(lib_path, encoding="utf-8").read()
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(nl)
+    empty_before = _empty_folders(lines)
+    keep, removed, skip_until = [], [], None
+    for ln in lines:
+        t = ln.strip()
+        indent = len(ln) - len(ln.lstrip())
+        if skip_until is not None:
+            if t == "</Item>" and indent == skip_until:
+                skip_until = None
+            continue
+        if t.startswith("<Item ") and "URL=" in t:
+            m = re.search(r'URL="([^"]*)"', t)
+            url = m.group(1).replace("&amp;", "&") if m else ""
+            full = os.path.normcase(os.path.normpath(os.path.join(os.path.abspath(lib_path), url)))
+            if full in wanted:
+                removed.append(re.search(r'Name="([^"]*)"', t).group(1))
+                if not t.endswith("/>"):
+                    skip_until = indent
+                continue
+        keep.append(ln)
+    # carpetas vaciadas por esta llamada (no las que ya estaban vacías)
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(keep) - 1):
+            t = keep[i].strip()
+            ind = len(keep[i]) - len(keep[i].lstrip())
+            if (t.startswith("<Item ") and 'Type="Folder"' in t and not t.endswith("/>")
+                    and keep[i + 1].strip() == "</Item>" and (t, ind) not in empty_before):
+                del keep[i:i + 2]
+                changed = True
+                break
+    if removed:
+        with open(lib_path, "w", encoding="utf-8", newline="") as f:
+            f.write(nl.join(keep))
+    return removed
+
+
+def vi_owning_library(vi_path):
+    """Nombre de la librería que el VI dice tener (bloque LIBN, al principio del archivo) o
+    None. Solo mira la cabecera."""
+    head = open(vi_path, "rb").read(512)
+    m = re.search(rb"\x01([\x01-\xff])([^\x00]+?\.(?:lvlib|lvclass|xctl|lvsc))", head)
+    return m.group(2).decode("latin-1") if m and len(m.group(2)) == m.group(1)[0] else None
+
+
+# ------------------------------------------------------------------ lectura de .lvlib
+def read_library(lib_path):
+    """Lee un .lvlib sin LabVIEW: versión, descripción, carpetas y miembros (con carpeta,
+    tipo, ruta absoluta y ámbito public/private)."""
+    root = ET.parse(lib_path).getroot()
+    if root.tag != "Library":
+        raise ValueError("%s no es un .lvlib" % lib_path)
+    desc = None
+    for pr in root.findall("Property"):
+        if pr.get("Name") == "NI.Lib.Description":
+            desc = pr.text or ""
+    items, folders = [], []
+
+    def walk(node, folder):
+        for it in node.findall("Item"):
+            if it.get("Type") == "Folder":
+                name = it.get("Name")
+                full = "%s/%s" % (folder, name) if folder else name
+                folders.append(full)
+                walk(it, full)
+                continue
+            scope = None
+            for pr in it.findall("Property"):
+                if pr.get("Name") == "NI.LibItem.Scope":
+                    scope = {"1": "public", "2": "private", "3": "protected",
+                             "4": "community"}.get((pr.text or "").strip(), pr.text)
+            url = it.get("URL")
+            items.append({"name": it.get("Name"), "type": it.get("Type"), "folder": folder,
+                          "scope": scope or "public",
+                          "path": os.path.normpath(os.path.join(os.path.abspath(lib_path), url))
+                          if url else None})
+    walk(root, "")
+    return {"library": os.path.basename(lib_path), "lvVersion": root.get("LVVersion"),
+            "description": desc, "folders": folders, "items": items}
 
 
 # ------------------------------------------------------------------ lectura de .lvclass

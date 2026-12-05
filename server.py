@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -44,7 +45,8 @@ AIXML rules: <VI> needs description; every Control/Indicator/Constant needs valu
 needs outputs, an Indicator inputs; number uids from 4200; a terminal with conIdx needs
 connection= (omitted = required); a backslash in value is \\5C, a newline \\0A; no XML comment
 or processing instruction before/inside <VI> (after </VI> only, e.g. <?lvmcp pane="4815"?>).
-A Call target resolves by NAME against vi.lib/user.lib/instr.lib, never by path.
+A Call target resolves by NAME against vi.lib/user.lib/instr.lib and the new VI's folder
+(plus generate_vi search_dirs), never by path; a library member is "Lib.lvlib\\3AName.vi".
 Editing an existing VI = export, edit, regenerate (generate_vi overwrite=true): it keeps a
 timestamped backup and the VI's ICON (keep_icon); pass tidy_diagram=true (or call
 tidy_diagram) to have LabVIEW clean up the regenerated diagram. Read aixml_reference.
@@ -54,6 +56,14 @@ LVOOP: create_interface, then create_class (fields 'type.name[=default]', parent
 interfaces, project), then create_accessors; set_class_interfaces changes interfaces later;
 describe_class reads a .lvclass without LabVIEW. Member VIs with class terminals cannot be
 written in AIXML.
+Libraries: create_library (description, items, project), add_to_library (folder, scope
+private), move_to_library_folder, remove_from_library, describe_library (no LabVIEW).
+Tests of ordinary VIs / library members:
+ LUnit: create_lunit_test_class -> lunit_method_template -> write one AIXML per method ->
+   add_lunit_test_methods (never generate_vi on a member) -> run_lunit_tests.
+ Caraya: caraya_test_template -> generate_vi (search_dirs) -> create_caraya_runner ->
+   run_caraya_tests. The verdict is the JUnit report, not error out (7002 = a test failed).
+ Then break one case on purpose and check it fails: a green run alone proves nothing.
 LabVIEW runs headless on VI Server port 3363 (localhost); if the user's GUI LabVIEW is open,
 the tools use that instance instead.
 """
@@ -176,6 +186,32 @@ def _run_helper(helper, args, timeout=600):
 
 _MANIFEST = None
 
+_LV_NUM = {"int8": "I8", "int16": "I16", "int32": "I32", "int64": "I64", "uint8": "U8",
+           "uint16": "U16", "uint32": "U32", "uint64": "U64", "double": "DBL", "single": "SGL"}
+
+
+def _xml_text(v):
+    return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _py_to_lv_xml(typ, v):
+    """Valor Python -> XML de LabVIEW (formato de Flatten To XML) para una entrada no string
+    de un auxiliar adaptado; el auxiliar lo convierte con Unflatten From XML."""
+    if typ == "path":
+        return "<Path><Name></Name><Val>%s</Val></Path>" % _xml_text(v or "")
+    if typ == "bool":
+        return "<Boolean><Name></Name><Val>%d</Val></Boolean>" % (1 if v else 0)
+    if typ == "string":
+        return "<String><Name></Name><Val>%s</Val></String>" % _xml_text(v or "")
+    if typ in _LV_NUM:
+        return "<%s><Name></Name><Val>%s</Val></%s>" % (_LV_NUM[typ], v or 0, _LV_NUM[typ])
+    m = re.fullmatch(r"array\{(.+)\}", typ)
+    if m:
+        items = list(v or [])
+        return ("<Array><Name></Name><Dimsize>%d</Dimsize>%s</Array>"
+                % (len(items), "".join(_py_to_lv_xml(m.group(1), x) for x in items)))
+    raise ValueError("tipo de entrada no soportado: %s" % typ)
+
 
 def _call(helper, inputs=None, timeout=600):
     """Ejecuta un auxiliar de Zühlke adaptado (build_helpers.GENERIC) con sus entradas por
@@ -187,10 +223,17 @@ def _call(helper, inputs=None, timeout=600):
             _MANIFEST = json.load(f)
     spec = _MANIFEST[helper + ".vi"]
     inputs = inputs or {}
-    unknown = set(inputs) - set(spec["inputs"])
+    names = [n for n, _ in spec["inputs"]]
+    unknown = set(inputs) - set(names)
     if unknown:
         raise ValueError("%s no tiene las entradas %s" % (helper, sorted(unknown)))
-    args = [str(inputs.get(n, "")) for n in spec["inputs"]]
+    args = []
+    for n, typ in spec["inputs"]:
+        v = inputs.get(n)
+        if typ == "string":
+            args.append("" if v is None else str(v))
+        else:
+            args.append(_py_to_lv_xml(typ, v))
     parts, txt = _run_helper(helper + ".vi", args, timeout=timeout)
     if parts is None:
         return None, txt
@@ -335,11 +378,13 @@ def _cleanup(vi_path):
 @mcp.tool()
 def generate_vi(aixml_path: str, vi_path: str, overwrite: bool = False,
                 verify: bool = True, keep_icon: bool = True,
-                tidy_diagram: bool = False) -> dict:
+                tidy_diagram: bool = False, search_dirs: list[str] | None = None) -> dict:
     """Compone un .vi desde un archivo AIXML (escríbelo antes con la herramienta Write).
     Si el VI existe hace falta overwrite=true y se guarda una copia .bak-<fecha>.
     keep_icon (por defecto): si el VI ya existía, conserva su icono (AIXML no lo lleva).
     tidy_diagram: después ordena el diagrama con el "Clean Up Diagram" de LabVIEW.
+    search_dirs: carpetas donde buscar los VIs que llama por nombre (<Call target="X.vi">),
+    además de la del VI; un miembro de librería se escribe "Lib.lvlib\\3AX.vi".
     Con verify=true lo abre en LabVIEW y devuelve si es ejecutable y sus errores."""
     src, dst = _abs(aixml_path), _abs(vi_path)
     if not os.path.exists(src):
@@ -355,7 +400,10 @@ def generate_vi(aixml_path: str, vi_path: str, overwrite: bool = False,
             icon_png, icon_note = _save_icon(dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = dst + ".tmp-mcp.vi"
-    rc, so, se = lvenv.run_engine("aixml2vi.py", [src, tmp], timeout=600)
+    extra = []
+    for d in search_dirs or []:
+        extra += ["--search", _abs(d)]
+    rc, so, se = lvenv.run_engine("aixml2vi.py", [src, tmp] + extra, timeout=600)
     if rc != 0 or not os.path.exists(tmp):
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -712,6 +760,690 @@ def create_accessors(class_path: str, access: str = "R/W", dynamic_dispatch: boo
             "members": after["members"]}
 
 
+# ------------------------------------------------------------------ librerías .lvlib
+class _Scratch:
+    """Proyecto desechable activo con los elementos indicados (como en las clases: los
+    proveedores de NI necesitan un proyecto activo y nunca abrimos el del usuario)."""
+
+    def __init__(self, name, items):
+        self.work = _work(name)
+        self.path = os.path.join(self.work, "scratch.lvproj")
+        self.items = [p for p in items if p and os.path.exists(p)]
+
+    def __enter__(self):
+        _close_active_project()
+        lvclass.write_project(self.path, [(os.path.basename(p), p) for p in self.items])
+        self.open = _open_project(self.path)
+        if not self.open["ok"]:
+            _close_active_project()
+            raise RuntimeError("LabVIEW no pudo abrir el proyecto desechable: %s" % self.open)
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = _close_active_project()
+        return False
+
+
+def _lib_check(library_path, must_exist=True):
+    lp = _abs(library_path)
+    if not lp.lower().endswith(".lvlib"):
+        return lp, {"ok": False, "error": "%s no termina en .lvlib" % lp}
+    if must_exist and not os.path.exists(lp):
+        return lp, {"ok": False, "error": "no existe %s" % lp}
+    return lp, None
+
+
+def _lib_result(lp, steps, extra=None):
+    info = lvclass.read_library(lp)
+    out = {"ok": True, "library": lp, "steps": steps, "contents": info}
+    out.update(extra or {})
+    return out
+
+
+@mcp.tool()
+def create_library(library_path: str, project_path: str = "", description: str = "",
+                   items: list[str] | None = None) -> dict:
+    """Crea una librería LabVIEW (.lvlib) NUEVA con Library.Create de NI (auxiliar de
+    Zühlke). description: texto de la librería (caracteres Windows-1252). items: rutas de
+    VIs/.ctl/clases EXISTENTES que meter en ella (igual que add_to_library). project_path:
+    .lvproj donde listarla (se crea si no existe; sus entradas sueltas de esos items se
+    quitan). LabVIEW trabaja en un proyecto desechable. Se verifica leyendo el .lvlib."""
+    lp, bad = _lib_check(library_path, must_exist=False)
+    if bad:
+        return bad
+    if os.path.exists(lp):
+        return {"ok": False, "error": "%s ya existe; para llenarla usa add_to_library" % lp}
+    if description:
+        try:
+            description.encode("cp1252")
+        except UnicodeEncodeError:
+            return {"ok": False, "error": "description tiene caracteres fuera de Windows-1252"}
+    os.makedirs(os.path.dirname(lp), exist_ok=True)
+    steps = []
+    try:
+        with _Scratch(os.path.basename(lp), []) as sc:
+            res, txt = _call("lvai_create_library", {"library path": lp}, timeout=300)
+            if res is None:
+                return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+            steps.append({"step": "createLibrary", **res})
+            err = _error_of(res, "error out")
+            if err or not os.path.exists(lp):
+                return {"ok": False, "steps": steps, "error": err or "no se escribió el .lvlib"}
+            if description:
+                res, txt = _call("lvai_set_library_description", {
+                    "library path": lp, "description": description, "check unsaved": False},
+                    timeout=300)
+                steps.append({"step": "setDescription", **(res or {"cli": txt[-1500:]})})
+        steps.append({"step": "closeScratchProject", **sc.closed})
+    except RuntimeError as e:
+        return {"ok": False, "steps": steps, "error": str(e)}
+    if project_path:
+        steps.append({"step": "projectEntry",
+                      "action": lvclass.add_item_to_project(_abs(project_path), lp)})
+    if items:
+        added = add_to_library(lp, items, project_path=project_path)
+        steps.append({"step": "addItems", **added})
+        if not added.get("ok"):
+            return {"ok": False, "library": lp, "steps": steps, "error": added.get("error")}
+    out = _lib_result(lp, steps)
+    if description and (out["contents"]["description"] or "") != description:
+        out["ok"] = False
+        out["error"] = "la descripción guardada no coincide"
+    return out
+
+
+@mcp.tool()
+def add_to_library(library_path: str, items: list[str], folder: str = "", scope: str = "",
+                   project_path: str = "") -> dict:
+    """Mete VIs, .ctl o clases EXISTENTES en una .lvlib con AddItem de NI; LabVIEW guarda la
+    librería y re-enlaza los miembros (Save All This Library). folder: carpeta virtual de la
+    librería (se crea si no existe). scope: "public" (defecto) o "private" (solo los VIs de la
+    librería pueden llamarlos). project_path: el .lvproj se edita como texto: quita las
+    entradas sueltas de esos items (ahora llegan a través de la librería) y lista la librería.
+    Ojo: los VIs FUERA de la librería que llaman a estos items no se re-enlazan; ábrelos y
+    guárdalos después (o añádelos también)."""
+    lp, bad = _lib_check(library_path)
+    if bad:
+        return bad
+    paths = [_abs(p) for p in items]
+    for p in paths:
+        if not os.path.exists(p):
+            return {"ok": False, "error": "no existe %s" % p}
+        if lvclass.item_type(p) not in ("VI", "LVClass"):
+            return {"ok": False, "error": "%s: solo .vi, .ctl, .vim y .lvclass" % p}
+    if len(set(paths)) != len(paths):
+        return {"ok": False, "error": "items repite rutas"}
+    scope_code = {"": 0, "public": 1, "private": 2}.get(scope.strip().lower())
+    if scope_code is None:
+        return {"ok": False, "error": "scope debe ser public o private"}
+    before = lvclass.read_library(lp)
+    have = {i["path"] for i in before["items"]}
+    already = [p for p in paths if p in have]
+    if already:
+        return {"ok": False, "error": "ya están en la librería: %s" % already}
+    steps, added = [], []
+    try:
+        with _Scratch(os.path.basename(lp), [lp] + paths) as sc:
+            for p in paths:
+                res, txt = _call("lvai_add_one_to_library", {
+                    "library path": lp, "item name": os.path.basename(p), "item path": p,
+                    "item type": lvclass.item_type(p), "folder": "",
+                    "item scope": scope_code}, timeout=300)
+                if res is None:
+                    return {"ok": False, "steps": steps, "added": added, "cli": txt[-2000:]}
+                err = _error_of(res, "error out")
+                steps.append({"step": "addItem", "item": os.path.basename(p), "error": err})
+                if err:
+                    return {"ok": False, "steps": steps, "added": added, "error": err,
+                            "note": "los anteriores ya están en la librería y guardados"}
+                added.append(p)
+            if folder:
+                mv = _move_in_scratch(lp, folder, [os.path.basename(p) for p in paths], paths)
+                steps.append({"step": "moveToFolder", **mv})
+        steps.append({"step": "closeScratchProject", **sc.closed})
+    except RuntimeError as e:
+        return {"ok": False, "steps": steps, "error": str(e)}
+    extra = {}
+    if project_path:
+        pp = _abs(project_path)
+        extra["looseEntriesRemoved"] = lvclass.remove_loose_entries(pp, paths)
+        extra["projectEntry"] = lvclass.add_item_to_project(pp, lp)
+    out = _lib_result(lp, steps, extra)
+    got = {i["path"]: i for i in out["contents"]["items"]}
+    missing = [p for p in paths if p not in got]
+    wrong_folder = [p for p in paths if folder and p in got and got[p]["folder"] != folder]
+    wrong_scope = [p for p in paths if scope and p in got and got[p]["scope"] != scope.lower()]
+    if missing or wrong_folder or wrong_scope:
+        out.update(ok=False, missing=missing, wrongFolder=wrong_folder, wrongScope=wrong_scope)
+    return out
+
+
+def _move_in_scratch(lp, folder, names, paths):
+    by_type = {}
+    for n, p in zip(names, paths):
+        by_type.setdefault(lvclass.item_type(p), []).append(n)
+    out = {}
+    for typ, ns in by_type.items():
+        res, txt = _call("lvai_move_to_folder_library", {
+            "owner path": lp, "folder": folder, "item names": ns, "item type": typ,
+            "check unsaved": False}, timeout=300)
+        if res is None:
+            out[typ] = {"cli": txt[-1500:]}
+            continue
+        out[typ] = {"moveCodes": res.get("move codes"), "folderCreated": res.get("folder created"),
+                    "error": _error_of(res, "project error", "open error", "save error",
+                                       "error out")}
+    return out
+
+
+@mcp.tool()
+def move_to_library_folder(library_path: str, folder: str, item_names: list[str]) -> dict:
+    """Mueve miembros de una .lvlib (por nombre, p. ej. "Leer.vi") a una carpeta virtual de
+    la librería; la crea si no existe. Una sola carpeta, sin rutas anidadas."""
+    lp, bad = _lib_check(library_path)
+    if bad:
+        return bad
+    if "/" in folder or "\\" in folder or not folder.strip():
+        return {"ok": False, "error": "folder debe ser un nombre simple"}
+    info = lvclass.read_library(lp)
+    by_name = {i["name"]: i for i in info["items"]}
+    unknown = [n for n in item_names if n not in by_name]
+    if unknown:
+        return {"ok": False, "error": "no están en la librería: %s" % unknown}
+    paths = [by_name[n]["path"] for n in item_names]
+    try:
+        with _Scratch(os.path.basename(lp), [lp]) as sc:
+            mv = _move_in_scratch(lp, folder, item_names, paths)
+        steps = [{"step": "moveToFolder", **mv}, {"step": "closeScratchProject", **sc.closed}]
+    except RuntimeError as e:
+        return {"ok": False, "error": str(e)}
+    out = _lib_result(lp, steps)
+    got = {i["name"]: i["folder"] for i in out["contents"]["items"]}
+    wrong = [n for n in item_names if got.get(n) != folder]
+    if wrong:
+        out.update(ok=False, notMoved=wrong)
+    return out
+
+
+@mcp.tool()
+def remove_from_library(library_path: str, vi_paths: list[str], project_path: str = "") -> dict:
+    """Saca VIs/.ctl de una .lvlib (los desconecta con NI y guarda); los archivos no se
+    borran. project_path: los vuelve a listar sueltos en el .lvproj. Las clases no se sacan
+    aquí."""
+    lp, bad = _lib_check(library_path)
+    if bad:
+        return bad
+    paths = [_abs(p) for p in vi_paths]
+    have = {i["path"] for i in lvclass.read_library(lp)["items"]}
+    for p in paths:
+        if lvclass.item_type(p) != "VI":
+            return {"ok": False, "error": "%s no es un VI/.ctl" % p}
+        if p not in have:
+            return {"ok": False, "error": "%s no está en la librería" % p}
+    steps = []
+    try:
+        with _Scratch(os.path.basename(lp), [lp]) as sc:
+            for p in paths:
+                res, txt = _call("lvai_remove_one_from_library", {"vi path": p}, timeout=300)
+                if res is None:
+                    return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+                err = _error_of(res, "open error", "disconnect error", "save error", "error out")
+                steps.append({"step": "disconnect", "vi": os.path.basename(p), "error": err})
+                if err:
+                    return {"ok": False, "steps": steps, "error": err}
+        steps.append({"step": "closeScratchProject", **sc.closed})
+    except RuntimeError as e:
+        return {"ok": False, "steps": steps, "error": str(e)}
+    # LabVIEW sigue listando el VI desconectado al guardar la librería: se quita del archivo
+    steps.append({"step": "removeFromLibraryFile",
+                  "removed": lvclass.remove_from_library_file(lp, paths)})
+    extra = {}
+    if project_path:
+        extra["projectEntries"] = [lvclass.add_item_to_project(_abs(project_path), p)
+                                   for p in paths]
+    out = _lib_result(lp, steps, extra)
+    left = [p for p in paths if p in {i["path"] for i in out["contents"]["items"]}]
+    claims = [p for p in paths if lvclass.vi_owning_library(p) == os.path.basename(lp)]
+    if left or claims:
+        out.update(ok=False, stillInLibrary=left, stillClaimsLibrary=claims)
+    return out
+
+
+@mcp.tool()
+def describe_library(library_path: str) -> dict:
+    """Lee una .lvlib sin LabVIEW: descripción, carpetas y miembros (tipo, carpeta, ruta,
+    public/private)."""
+    lp, bad = _lib_check(library_path)
+    if bad:
+        return bad
+    return lvclass.read_library(lp)
+
+
+# ------------------------------------------------------------------ LUnit
+LUNIT_TEST_CASE = os.path.join(lvenv.LV_ROOT or "", "vi.lib", "Astemes", "LUnit", "Test Case.lvclass")
+
+
+def _port_busy():
+    r = subprocess.run(["ss", "-ltn"], capture_output=True, text=True)
+    return (":%s " % lvenv.CLI_PORT) in r.stdout
+
+
+def _restart_headless_labview():
+    """Reinicia el LabVIEW sin ventana: SIGTERM (LabVIEW sale limpio) y espera a que el
+    puerto quede libre; la siguiente llamada lo vuelve a arrancar. NO usa la operación
+    CloseLabVIEW de LabVIEWCLI: medido, lanza otro LabVIEW (StopService) SIN -Headless, que
+    abre ventana y puede quedarse con el puerto. Con un LabVIEW con ventana no hace nada."""
+    procs = _labview_running()
+    if not procs:
+        return {"restarted": False, "why": "no estaba abierto"}
+    if not all("--headless" in p for p in procs):
+        return {"restarted": False, "why": "hay un LabVIEW con ventana: ciérralo y vuelve a "
+                "abrirlo tú"}
+    n = lvenv.kill_headless()
+    t = time.time()
+    while _port_busy() and time.time() - t < 30:
+        time.sleep(1)
+    return {"restarted": True, "instances": n, "portFree": not _port_busy()}
+
+
+@mcp.tool()
+def create_lunit_test_class(test_class_name: str, directory: str, project_path: str = "",
+                            overwrite: bool = False) -> dict:
+    """Crea la clase de casos de prueba de LUnit (hija de vi.lib/Astemes/LUnit/Test
+    Case.lvclass). Después: add_lunit_test_methods y run_lunit_tests. Requiere LUnit
+    instalado (VIPM). (En Windows Zühlke midió que la clase recién creada queda bloqueada,
+    error 1562, hasta reiniciar LabVIEW; aquí no se reprodujo, y add_lunit_test_methods
+    reinicia y reintenta solo si aparece.)"""
+    if not os.path.exists(LUNIT_TEST_CASE):
+        return {"ok": False, "error": "LUnit no está instalado (falta %s); instálalo con VIPM"
+                % LUNIT_TEST_CASE}
+    res = create_class(test_class_name, directory, parent_class_path=LUNIT_TEST_CASE,
+                       project_path=project_path, overwrite=overwrite)
+    if res.get("ok"):
+        res["classTerminalNames"] = "%s In|%s Out" % (test_class_name, test_class_name)
+    return res
+
+
+LUNIT_METHOD_TEMPLATE = """<VI _name="Test Algo.vi" description="Qué comprueba esta prueba.">
+  <Control _name="{T} In" conIdx="11" connection="required" outputs="value:4300.value" type="path" uid="4300" uid_parent="root" value=""/>
+  <Control _name="error in (no error)" conIdx="8" connection="recommended" outputs="value:4301.value" type="cluster{bool.status,int32.code,string.source}" uid="4301" uid_parent="root" value="[false,0,]"/>
+  <Constant _name="a" outputs="value:4310.value" type="double" uid="4310" uid_parent="root" value="40"/>
+  <Constant _name="b" outputs="value:4311.value" type="double" uid="4311" uid_parent="root" value="2"/>
+  <Constant _name="Expected" outputs="value:4312.value" type="double" uid="4312" uid_parent="root" value="42"/>
+  <Constant _name="Description" outputs="value:4313.value" type="string" uid="4313" uid_parent="root" value="40 + 2 = 42"/>
+  <Call target="Sumar.vi" inputs="a:4310.value,b:4311.value" outputs="resultado:4320.resultado" uid="4320" uid_parent="root"/>
+  <Call target="Test Case.lvclass\\3APass If Equal.vim" inputs="LUnit Test Case In:4300.value,Expected:4312.value,Actual:4320.resultado,error in (no error):4301.value,Description:4313.value" outputs="LUnit Test Case Out:4330.LUnit Test Case Out,error out:4330.error out" uid="4330" uid_parent="root"/>
+  <Indicator _name="{T} Out" conIdx="3" connection="recommended" inputs="value:4330.LUnit Test Case Out" type="path" uid="4340" uid_parent="root" value=""/>
+  <Indicator _name="error out" conIdx="0" connection="recommended" inputs="value:4330.error out" type="cluster{bool.status,int32.code,string.source}" uid="4341" uid_parent="root" value="[false,0,]"/>
+</VI>
+<?lvmcp pane="4815"?>
+"""
+
+
+@mcp.tool()
+def lunit_method_template(test_class_name: str) -> str:
+    """Plantilla AIXML de un método de prueba LUnit (basada en las plantillas de Zühlke):
+    terminales de clase como 'path' provisionales '<Clase> In' (conIdx 11) y '<Clase> Out'
+    (conIdx 3), error in en 8, error out en 0, conector 4815. Las aserciones son VIs de
+    Test Case.lvclass (Pass If Equal.vim, Pass If True.vi, ...); el VI bajo prueba se llama
+    por NOMBRE (se busca junto al método y en search_dirs)."""
+    return LUNIT_METHOD_TEMPLATE.replace("{T}", test_class_name)
+
+
+@mcp.tool()
+def add_lunit_test_methods(class_path: str, methods: list[dict], search_dirs: list[str] | None
+                           = None) -> dict:
+    """Convierte AIXML en métodos de prueba de una clase LUnit (de create_lunit_test_class).
+    methods: [{"aixml": ".../Test Sumar.xml", "vi": ".../Test Sumar.vi"}]; usa
+    lunit_method_template. search_dirs: carpetas donde buscar los VIs que llaman las pruebas
+    (además de la del método). Pasos: componer cada VI (pylabview), cambiar los terminales
+    'path' por la clase y añadirlo a la clase (auxiliar de Zühlke, proyecto desechable),
+    comprobar que es ejecutable."""
+    cp = _abs(class_path)
+    if not os.path.exists(cp):
+        return {"ok": False, "error": "no existe %s" % cp}
+    cname = os.path.splitext(os.path.basename(cp))[0]
+    terminals = "%s In|%s Out" % (cname, cname)
+    extra = []
+    for d in search_dirs or []:
+        extra += ["--search", _abs(d)]
+    # Un método que YA es miembro no se puede recomponer sin más: el VI nuevo no tendría el
+    # enlace a su clase y LabVIEW marcaría la clase entera como rota (Zühlke, LUnit §4.4).
+    # Primero se quita su entrada del .lvclass (texto, sin LabVIEW) y luego se vuelve a añadir.
+    _close_active_project()
+    members = {m["name"] for m in lvclass.read_class(cp)["members"]}
+    redo = [_abs(m["vi"]) for m in methods if os.path.basename(m["vi"]) in members]
+    dropped = []
+    if redo:
+        shutil.copy2(cp, cp + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        dropped = lvclass.remove_from_library_file(cp, redo)
+    results, ready = [], []
+    for m in methods:
+        ax, vi = _abs(m["aixml"]), _abs(m["vi"])
+        text = open(ax, encoding="utf-8").read()
+        if "<?lvmcp" not in text:
+            text = text.rstrip() + '\n<?lvmcp pane="4815"?>\n'
+        work = _work(os.path.basename(vi))
+        tmp = os.path.join(work, os.path.basename(ax))
+        open(tmp, "w", encoding="utf-8").write(text)
+        os.makedirs(os.path.dirname(vi), exist_ok=True)
+        if os.path.exists(vi):
+            shutil.copy2(vi, vi + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        rc, so, se = lvenv.run_engine("aixml2vi.py", [tmp, vi] + extra, timeout=300)
+        if rc or not os.path.exists(vi):
+            results.append({"vi": vi, "ok": False, "stage": "compose", "error": (se or so)[-2000:]})
+            continue
+        ready.append(vi)
+    restart = None
+    for attempt in (1, 2):
+        if not ready:
+            break
+        if attempt == 2:
+            locked = [r["vi"] for r in results if (r.get("error") or {}).get("code") == 1562]
+            if not locked:
+                break
+            # clase bloqueada (1562): reiniciar LabVIEW y reintentar esos métodos una vez
+            restart = _restart_headless_labview()
+            if not restart.get("restarted"):
+                break
+            results = [r for r in results if r["vi"] not in locked]
+            ready = locked
+        try:
+            with _Scratch(cname, [cp]) as sc:
+                for vi in ready:
+                    res, txt = _call("lvlu_add_test_method", {
+                        "vi path": vi, "class path": cp, "class terminal names": terminals,
+                        "vi name in memory": os.path.basename(vi),
+                        "member exists": "0"},
+                        timeout=300)
+                    if res is None:
+                        results.append({"vi": vi, "ok": False, "stage": "member",
+                                        "cli": txt[-2000:]})
+                        continue
+                    err = _error_of(res, "open vi error", "class open error", "add member error",
+                                    "save vi error", "save class error", "error out")
+                    r = {"vi": vi, "ok": err is None, "stage": "member", "error": err,
+                         "terminalsRetyped": res.get("terminals retyped")}
+                    if err and err.get("code") == 1562:
+                        r["hint"] = ("clase bloqueada (creada en esta sesión de LabVIEW): "
+                                     "reinicia LabVIEW y repite")
+                    results.append(r)
+        except RuntimeError as e:
+            return {"ok": False, "results": results, "error": str(e)}
+    members = {m["name"] for m in lvclass.read_class(cp)["members"]}
+    for r in results:
+        if r["ok"]:
+            r["member"] = os.path.basename(r["vi"]) in members
+            st = _exec_state(r["vi"])
+            r["executable"] = st.get("executable")
+            if not st.get("executable"):
+                r["errors"] = st.get("errors")
+            r["ok"] = r["member"] and bool(r["executable"]) and r.get("terminalsRetyped") == 2
+    return {"ok": bool(results) and all(r["ok"] for r in results), "class": cp,
+            "membersRedone": dropped, "restartAfter1562": restart, "results": results}
+
+
+def _parse_junit(path):
+    root = ET.parse(path).getroot()
+    cases = []
+    for tc in root.iter("testcase"):
+        c = {"name": tc.get("name"), "class": tc.get("classname"), "time": tc.get("time"),
+             "status": "passed"}
+        for tag in ("failure", "error", "skipped"):
+            el = tc.find(tag)
+            if el is not None:
+                c["status"] = {"failure": "failed"}.get(tag, tag)
+                c["message"] = (el.get("message") or "") + (
+                    ("\n" + el.text.strip()) if el.text and el.text.strip() else "")
+        cases.append(c)
+    return cases
+
+
+@mcp.tool()
+def run_lunit_tests(test_path: str, report_path: str = "", parallel: bool = False) -> dict:
+    """Ejecuta pruebas LUnit (.lvclass, .lvlib o .lvproj: usa el más pequeño) con la API de
+    LUnit y devuelve el informe JUnit desglosado. EJECUTA el código bajo prueba. Una
+    ejecución sin pruebas da ok=false. Un verde solo no prueba nada: rompe una prueba a
+    propósito y comprueba que falla."""
+    tp = _abs(test_path)
+    if not os.path.exists(tp):
+        return {"ok": False, "error": "no existe %s" % tp}
+    if os.path.splitext(tp)[1].lower() not in (".lvclass", ".lvlib", ".lvproj"):
+        return {"ok": False, "error": "test_path debe ser .lvclass, .lvlib o .lvproj"}
+    rp = _abs(report_path) if report_path else os.path.splitext(tp)[0] + " LUnit report.xml"
+    stem, ext = os.path.splitext(rp)
+    # LUnit no sobrescribe: escribe "informe (1).xml"; se borran el informe y esos hermanos
+    for old in set(glob.glob(glob.escape(stem) + "*" + glob.escape(ext))):
+        if old == rp or re.fullmatch(r" \(\d+\)", old[len(stem):len(old) - len(ext)]):
+            os.remove(old)
+    os.makedirs(os.path.dirname(rp), exist_ok=True)
+    _close_active_project()
+    res, txt = _call("lvlu_run_tests", {"test path": tp, "report path": rp,
+                                        "parallel": "true" if parallel else "false"}, timeout=900)
+    if res is None:
+        return {"ok": False, "cli": txt[-2000:]}
+    out = {"testPath": tp, "reportPath": rp, "allPassed": res.get("All Passed?"),
+           "error": _error_of(res, "error out"), "output": res.get("Output")}
+    if os.path.exists(rp) and rp.lower().endswith(".xml"):
+        try:
+            cases = _parse_junit(rp)
+            out["cases"] = cases
+            out["tests"] = len(cases)
+            out["failures"] = sum(c["status"] != "passed" for c in cases)
+        except ET.ParseError as e:
+            out["reportError"] = str(e)
+    else:
+        out["reportWritten"] = os.path.exists(rp)
+        siblings = [f for f in glob.glob(glob.escape(stem) + "*") if f != rp]
+        if siblings:
+            out["numberedSiblings"] = siblings
+    out["ok"] = (out["error"] is None and bool(out["allPassed"]) and out.get("tests", 0) > 0
+                 and out.get("failures", 0) == 0)
+    if out.get("tests") == 0:
+        out["foundNoTests"] = True
+    return out
+
+
+# ------------------------------------------------------------------ Caraya (JKI)
+_CARAYA_DEFINE = r"Caraya.lvlib\3ATest.lvclass\3ADefine Test.vi"
+_CARAYA_ASSERT_EQ = r"Caraya.lvlib\3AAssert.lvclass\3AAssert Equal Value_Variant.vi"
+_CARAYA_RUN = r"Caraya.lvlib\3ARun Tests.vi"
+_CARAYA_RUN_PATHS = r"Caraya.lvlib\3ARun Test (Array Path).vi"
+_ERR = "cluster{bool.status,int32.code,string.source}"
+
+CARAYA_TEST_TEMPLATE = r"""<VI _name="Test Calculos.vi" description="Prueba Caraya. Cada caso es una cadena constantes -&gt; VI bajo prueba -&gt; aserción; el error out lleva solo el PRIMER fallo, el informe JUnit los lleva todos.">
+  <Control _name="error in" conIdx="8" connection="recommended" outputs="value:4200.value" type="cluster{bool.status,int32.code,string.source}" uid="4200" uid_parent="root" value="[false,0,]"/>
+  <Constant _name="Label (VI Title)" outputs="value:4201.value" type="string" uid="4201" uid_parent="root" value="Test Calculos"/>
+  <Call target="Caraya.lvlib\3ATest.lvclass\3ADefine Test.vi" inputs="Label (VI Title):4201.value,register caller level (0):,error in (no error):4200.value" outputs="Properties.Test:,error out:4202.error out" uid="4202" uid_parent="root"/>
+  <Constant _name="a" outputs="value:4210.value" type="double" uid="4210" uid_parent="root" value="40"/>
+  <Constant _name="b" outputs="value:4211.value" type="double" uid="4211" uid_parent="root" value="2"/>
+  <Call target="Sumar.vi" inputs="a:4210.value,b:4211.value" outputs="resultado:4212.resultado" uid="4212" uid_parent="root"/>
+  <Constant _name="esperado suma" outputs="value:4213.value" type="double" uid="4213" uid_parent="root" value="42"/>
+  <Constant _name="Label" outputs="value:4214.value" type="string" uid="4214" uid_parent="root" value="40 + 2 = 42"/>
+  <Call target="Caraya.lvlib\3AAssert.lvclass\3AAssert Equal Value_Variant.vi" inputs="Expected:4213.value,Actual:4212.resultado,Register with caller test (F):,error in (no error):4202.error out,Label:4214.value,Assert Only? (F):,error code (1):,Execution time (s):" outputs="Properties.Assert:,error out:4215.error out" uid="4215" uid_parent="root"/>
+  <Call target="Restar.vi" inputs="a:4210.value,b:4211.value" outputs="resultado:4222.resultado" uid="4222" uid_parent="root"/>
+  <Constant _name="esperado resta" outputs="value:4223.value" type="double" uid="4223" uid_parent="root" value="38"/>
+  <Constant _name="Label 2" outputs="value:4224.value" type="string" uid="4224" uid_parent="root" value="40 - 2 = 38"/>
+  <Call target="Caraya.lvlib\3AAssert.lvclass\3AAssert Equal Value_Variant.vi" inputs="Expected:4223.value,Actual:4222.resultado,Register with caller test (F):,error in (no error):4202.error out,Label:4224.value,Assert Only? (F):,error code (1):,Execution time (s):" outputs="Properties.Assert:,error out:4225.error out" uid="4225" uid_parent="root"/>
+  <Node _name="Merge Errors" inputs="error in:4215.error out,error in:4225.error out" outputs="error out:4230.error out" uid="4230" uid_parent="root"/>
+  <Indicator _name="error out" conIdx="0" connection="recommended" inputs="value:4230.error out" type="cluster{bool.status,int32.code,string.source}" uid="4231" uid_parent="root" value="[false,0,]"/>
+</VI>
+<?lvmcp pane="4815"?>
+"""
+
+
+@mcp.tool()
+def caraya_test_template() -> str:
+    """Plantilla AIXML de un VI de prueba Caraya (forma de los generadores de Zühlke):
+    Define Test con el nombre del VI, y por cada caso constantes -> VI bajo prueba (por
+    NOMBRE, junto al test o en una carpeta de search) -> Assert Equal Value_Variant con su
+    Label; los errores se unen con Merge Errors. Escríbelo, compónlo con generate_vi y
+    después create_caraya_runner + run_caraya_tests."""
+    return CARAYA_TEST_TEMPLATE
+
+
+def _aixml_escape(v):
+    out = []
+    for ch in v:
+        if ch in ':,\\"<>&\n' or ord(ch) < 32:
+            out.append("\\%02X" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _caraya_runner_aixml(runner_name, rel_paths, report_name):
+    """Puerto de CarayaRunnerAixml de Zühlke (TestTools.cs): rutas relativas al propio runner,
+    Run Tests.vi (instancia Array Path) con Interactive FALSE (TRUE abriría un diálogo modal)."""
+    B = 4200
+    here, strip, arr, inter, call, err_in = B, B + 10, B + 40, B + 50, B + 60, B + 63
+    name_base, report_c, build_base, report_b = B + 100, B + 199, B + 200, B + 299
+    L = ['<VI _name="%s" description="Runner de Caraya generado por labview-mcp-linux (forma de '
+         'Zühlke). Construye la ruta de cada VI de prueba relativa a su PROPIA ubicación y los '
+         'ejecuta con Run Tests.vi\\2C Interactive FALSE. Lee el informe JUnit\\2C no error out.">'
+         % _aixml_escape(runner_name),
+         '  <Node _name="Current VI\'s Path" outputs="path:%d.path" uid="%d" uid_parent="root"/>'
+         % (here, here),
+         '  <Node _name="Strip Path" inputs="path:%d.path" outputs="stripped path:%d.stripped path,'
+         'name:" uid="%d" uid_parent="root"/>' % (here, strip, strip)]
+    const = lambda uid, typ, val, name: (
+        '  <Constant _name="%s" outputs="value:%d.value" type="%s" uid="%d" uid_parent="root" '
+        'value="%s"/>' % (_aixml_escape(name), uid, typ, uid, _aixml_escape(val)))
+    if len(rel_paths) >= 16:
+        loop, in_n, in_b, build, out_p = B + 70, B + 71, B + 72, B + 73, B + 74
+        L.append('  <Constant _name="names or relative paths" outputs="value:%d.value" '
+                 'type="array{string}" uid="%d" uid_parent="root" value="[%s]"/>'
+                 % (name_base, name_base, ",".join(_aixml_escape(p) for p in rel_paths)))
+        L.append(const(report_c, "string", report_name, "report file name"))
+        L += ['  <Structure _name="For Loop" count="" maxin="" maxout="" uid="%d" uid_parent="root" '
+              'label="One test path per iteration">' % loop,
+              '    <Tunnel _id="In1" inputs="value:%d.value" mode="index" outputs="value:%d.value" '
+              'uid="%d" uid_parent="%d"/>' % (name_base, in_n, in_n, loop),
+              '    <Tunnel _id="In2" inputs="value:%d.stripped path" outputs="value:%d.value" '
+              'uid="%d" uid_parent="%d"/>' % (strip, in_b, in_b, loop),
+              '    <Node _name="Build Path" inputs="base path:%d.value,name or relative path:%d.value" '
+              'outputs="appended path:%d.appended path" uid="%d" uid_parent="%d"/>'
+              % (in_b, in_n, build, build, loop),
+              '    <Tunnel _id="Out1" inputs="value:%d.appended path" mode="index" '
+              'outputs="value:%d.value" uid="%d" uid_parent="%d"/>' % (build, out_p, out_p, loop),
+              '  </Structure>']
+        paths = "%d.value" % out_p
+    else:
+        for i, p in enumerate(rel_paths):
+            L.append(const(name_base + i, "string", p, "name or relative path %d" % (i + 1)))
+        L.append(const(report_c, "string", report_name, "report file name"))
+        for i in range(len(rel_paths)):
+            L.append('  <Node _name="Build Path" inputs="base path:%d.stripped path,name or relative '
+                     'path:%d.value" outputs="appended path:%d.appended path" uid="%d" '
+                     'uid_parent="root"/>' % (strip, name_base + i, build_base + i, build_base + i))
+        L.append('  <Node _name="Build Array" inputs="%s" outputs="appended array:%d.appended array" '
+                 'uid="%d" uid_parent="root"/>' % (",".join("element:%d.appended path" % (build_base + i)
+                                                           for i in range(len(rel_paths))), arr, arr))
+        paths = "%d.appended array" % arr
+    L.append('  <Node _name="Build Path" inputs="base path:%d.stripped path,name or relative path:'
+             '%d.value" outputs="appended path:%d.appended path" uid="%d" uid_parent="root"/>'
+             % (strip, report_c, report_b, report_b))
+    L.append(const(inter, "bool", "false", "Interactive (T)"))
+    L.append('  <Control _name="error in" conIdx="8" connection="recommended" description="No '
+             'ejecuta nada si trae un error." outputs="value:%d.value" type="%s" uid="%d" '
+             'uid_parent="root" value="[false,0,]"/>' % (err_in, _ERR, err_in))
+    L.append('  <Call adapt="true" inputs="Interactive (T):%d.value,Paths:%s,Inspect Recursively '
+             '(T):,error in:%d.value,Report Path:%d.appended path,Test Report:,Verbose:,timeout '
+             '(2000 ms):" instance="%s" outputs="Test Results:,error out:%d.error out" '
+             'target="%s" uid="%d" uid_parent="root"/>'
+             % (inter, paths, err_in, report_b, _CARAYA_RUN_PATHS, call, _CARAYA_RUN, call))
+    L.append('  <Indicator _name="Report Path used" conIdx="3" connection="recommended" '
+             'inputs="value:%d.appended path" type="path" uid="%d" uid_parent="root" value=""/>'
+             % (report_b, B + 61))
+    L.append('  <Indicator _name="error out" conIdx="0" connection="recommended" description="7002 '
+             '= alguna prueba FALLÓ (veredicto\\2C no avería)." inputs="value:%d.error out" '
+             'type="%s" uid="%d" uid_parent="root" value="[false,0,]"/>' % (call, _ERR, B + 62))
+    L += ["</VI>", '<?lvmcp pane="4815"?>', ""]
+    return "\n".join(L)
+
+
+@mcp.tool()
+def create_caraya_runner(runner_vi_path: str, test_vis: list[str],
+                         report_file_name: str = "") -> dict:
+    """Genera el VI 'runner' de una suite Caraya: ejecuta los VIs de prueba indicados
+    (rutas guardadas RELATIVAS al runner, la suite se puede mover con su carpeta) y escribe
+    un informe JUnit junto a él. report_file_name: por defecto '<runner>-TestReport.xml'."""
+    rv = _abs(runner_vi_path)
+    tests = [_abs(t) for t in test_vis]
+    missing = [t for t in tests if not os.path.exists(t)]
+    if missing:
+        return {"ok": False, "error": "no existen: %s" % missing}
+    report = report_file_name or os.path.splitext(os.path.basename(rv))[0] + "-TestReport.xml"
+    if not report.lower().endswith(".xml"):
+        return {"ok": False, "error": "report_file_name debe terminar en .xml (JUnit)"}
+    rel = [os.path.relpath(t, os.path.dirname(rv)) for t in tests]
+    os.makedirs(os.path.dirname(rv), exist_ok=True)
+    ax = os.path.splitext(rv)[0] + ".xml"
+    if os.path.exists(ax) and os.path.exists(rv):
+        shutil.copy2(rv, rv + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    open(ax, "w", encoding="utf-8").write(_caraya_runner_aixml(os.path.basename(rv), rel, report))
+    rc, so, se = lvenv.run_engine("aixml2vi.py", [ax, rv], timeout=300)
+    if rc or not os.path.exists(rv):
+        return {"ok": False, "aixml": ax, "error": (se or so)[-2500:]}
+    st = _exec_state(rv)
+    return {"ok": bool(st.get("executable")), "runner": rv, "aixml": ax, "tests": rel,
+            "report": os.path.join(os.path.dirname(rv), report), "check": st}
+
+
+def _parse_caraya_junit(path):
+    root = ET.parse(path).getroot()
+    suites = []
+    for ts in root.iter("testsuite"):
+        cases = []
+        for tc in ts.findall("testcase"):
+            c = {"name": tc.get("name"), "status": "passed"}
+            for tag in ("failure", "error", "skipped"):
+                el = tc.find(tag)
+                if el is not None:
+                    c["status"] = {"failure": "failed"}.get(tag, tag)
+                    c["message"] = " ".join(x for x in (el.get("message"), (el.text or "").strip())
+                                            if x)
+            cases.append(c)
+        suites.append({"name": ts.get("name"), "tests": int(ts.get("tests") or len(cases)),
+                       "failures": int(ts.get("failures") or 0) + int(ts.get("errors") or 0),
+                       "cases": cases})
+    return suites
+
+
+@mcp.tool()
+def run_caraya_tests(runner_vi_path: str, report_path: str = "") -> dict:
+    """Ejecuta un runner de Caraya (create_caraya_runner) y devuelve el informe JUnit
+    desglosado por suite y caso. EJECUTA el código bajo prueba. El veredicto es el informe,
+    no el error out del runner (7002 = hay fallos). ok solo si el informe es de ESTA
+    ejecución, tiene pruebas y ningún fallo."""
+    rv = _abs(runner_vi_path)
+    if not os.path.exists(rv):
+        return {"ok": False, "error": "no existe %s" % rv}
+    rp = _abs(report_path) if report_path else os.path.join(
+        os.path.dirname(rv), os.path.splitext(os.path.basename(rv))[0] + "-TestReport.xml")
+    if os.path.exists(rp):
+        os.remove(rp)
+    _close_active_project()
+    t0 = time.time()
+    run = run_vi(rv, {}, timeout_s=900)
+    out = {"runner": rv, "reportPath": rp, "runnerErrorOut": (run.get("values") or {}).get(
+        "error out"), "reportUsed": (run.get("values") or {}).get("Report Path used")}
+    if not run.get("ok") and not run.get("values"):
+        out.update(ok=False, run=run)
+        return out
+    if not os.path.exists(rp) or os.path.getmtime(rp) < t0 - 2:
+        out.update(ok=False, error="esta ejecución no escribió el informe", run=run)
+        return out
+    suites = _parse_caraya_junit(rp)
+    out["suites"] = suites
+    out["tests"] = sum(s["tests"] for s in suites)
+    out["failures"] = sum(s["failures"] for s in suites)
+    out["failed"] = [{"suite": s["name"], **c} for s in suites for c in s["cases"]
+                     if c["status"] != "passed"]
+    out["ok"] = out["tests"] > 0 and out["failures"] == 0
+    return out
+
+
 @mcp.tool()
 def describe_class(class_path: str) -> dict:
     """Lee un .lvclass SIN LabVIEW: si es interfaz, padres, miembros y campos del private
@@ -922,13 +1654,17 @@ def run_unit_tests(lvproj_path: str, junit_path: str = "") -> str:
 
 @mcp.tool()
 def close_labview() -> str:
-    """Cierra la instancia de LabVIEW usada por las herramientas (libera memoria y VIs
-    cargados). Si es tu LabVIEW con ventana, también se cerrará: guarda antes."""
-    if not _labview_running():
+    """Cierra el LabVIEW SIN VENTANA que usan las herramientas (libera memoria y VIs
+    cargados). Un LabVIEW con ventana es tuyo: no se toca."""
+    procs = _labview_running()
+    if not procs:
         return "LabVIEW no está abierto"
-    rc, txt = lvenv.run_cli("CloseLabVIEW", [], timeout=120, headless=False)
-    return "rc=%d %s" % (rc, (lvenv.cli_operation_output(txt) or txt[-500:]).strip())
-
+    gui = [p for p in procs if "--headless" not in p]
+    n = lvenv.kill_headless()
+    msg = "cerradas %d instancias sin ventana" % n
+    if gui:
+        msg += "; hay %d LabVIEW con ventana (tuyos): no se tocan" % len(gui)
+    return msg
 
 if __name__ == "__main__":
     mcp.run()
