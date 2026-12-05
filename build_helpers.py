@@ -43,13 +43,133 @@ SPECS = {
 }
 
 
+# Auxiliares de Zühlke que se adaptan con la regla GENERAL (adapt_generic): sus controles son
+# strings (así los diseñó Zühlke, para que se puedan asignar por VI Server) y un "error in"
+# opcional. Todas sus salidas se devuelven, en el orden del archivo, separadas por SEP.
+GENERIC = [
+    # diagrama e icono
+    "lvai_cleanup_diagram",
+    "lvdoc_get_icon",
+    "lvdoc_set_icon",
+    # ejecutar VIs que no terminan solos
+    "lvai_run_for_ms",
+    # proyectos
+    "lvai_open_project",
+    "lvai_close_active_project",
+    # clases e interfaces LVOOP
+    "lvai_create_class",
+    "lvai_create_interface",
+    "lvai_set_class_interfaces",
+    "lvai_create_accessors",
+]
+
+ERR_TYPE = "cluster{bool.status,int32.code,string.source}"
+
+
+def helper_source(name):
+    """AIXML original: engine/helpers-src (lo descarga setup.sh) o vendor/."""
+    for d in (os.path.join(HERE, "engine", "helpers-src"), VENDOR):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return p
+    sys.exit("no se encuentra %s (ejecuta ./setup.sh --force-engine)" % name)
+
+
+def adapt_generic(src_name):
+    """Adapta un auxiliar de Zühlke al conector de RunVI (4815).
+
+    * cada control string -> Index Array sobre "Inputs" (mismo nombre de cable);
+    * "error in" -> constante sin error con el mismo cable;
+    * cada indicador -> string tal cual, o Flatten To XML si es de otro tipo;
+    Devuelve (xml, manifest) con los nombres de entradas y salidas en orden."""
+    lines = open(helper_source(src_name + ".xml"), encoding="utf-8").read().splitlines()
+    out, ins, outs = [], [], []
+    for ln in lines:
+        s = ln.strip()
+        if s == "</VI>":
+            break
+        m = re.match(r'<(Control|Indicator) _name="([^"]+)"', s)
+        if m and 'uid_parent="root"' not in s:
+            # terminal dentro de una estructura (p. ej. un contador en un bucle): se queda
+            # como está, fuera del conector
+            ln = re.sub(r' conIdx="\d+"', "", ln)
+            ln = re.sub(r' connection="\w+"', "", ln)
+            m = None
+        if m:
+            kind, name = m.groups()
+            typ = re.search(r'type="([^"]+)"', s).group(1)
+            if kind == "Control":
+                w = re.search(r'outputs="value:([^"]+)"', s).group(1)
+                if typ == "string":
+                    ins.append((name, w))
+                    continue
+                if typ == ERR_TYPE:
+                    uid = re.search(r' uid="(\d+)"', s).group(1)
+                    out.append('  <Constant _name="no error" outputs="value:%s" type="%s" uid="%s" '
+                               'uid_parent="root" value="[false,0,]"/>' % (w, ERR_TYPE, uid))
+                    continue
+                sys.exit("%s: entrada '%s' de tipo %s no soportada" % (src_name, name, typ))
+            w = re.search(r'inputs="value:([^"]*)"', s).group(1)
+            outs.append((name, typ, w))
+            ln = re.sub(r' conIdx="\d+"', "", ln)
+            ln = re.sub(r' connection="\w+"', "", ln)
+        out.append(ln)
+
+    uid = 9000  # por encima de los uids de Zühlke
+    new = ['  <Control _name="Inputs" conIdx="11" connection="recommended" description="Arguments '
+           'from LabVIEWCLI RunVI." outputs="value:%d.value" type="array{string}" uid="%d" '
+           'uid_parent="root" value="[]"/>' % (uid, uid)]
+    arr = "%d.value" % uid
+    for i, (name, w) in enumerate(ins):
+        uid += 1
+        new.append('  <Constant _name="idx %d" outputs="value:%d.value" type="int32" uid="%d" '
+                   'uid_parent="root" value="%d"/>' % (i, uid, uid, i))
+        idx = uid
+        uid += 1
+        new.append('  <Node _name="Index Array" inputs="array:%s,index:%d.value" outputs="element:%s" '
+                   'uid="%d" uid_parent="root"/>' % (arr, idx, w, uid))
+    uid += 1
+    sep = uid
+    new.append('  <Constant _name="separator" outputs="value:%d.value" type="string" uid="%d" '
+               'uid_parent="root" value="%s"/>' % (sep, sep, SEP))
+    parts = []
+    for i, (name, typ, w) in enumerate(outs):
+        if typ != "string":
+            uid += 1
+            new.append('  <Node _name="Flatten To XML" inputs="anything:%s" outputs="xml string:%d.xml" '
+                       'uid="%d" uid_parent="root"/>' % (w, uid, uid))
+            w = "%d.xml" % uid
+        if i:
+            parts.append("string:%d.value" % sep)
+        parts.append("string:%s" % w)
+    uid += 1
+    cat = uid
+    new.append('  <Node _name="Concatenate Strings" inputs="%s" outputs="concatenated string:%d.cat" '
+               'uid="%d" uid_parent="root"/>' % (",".join(parts), cat, cat))
+    uid += 1
+    new.append('  <Indicator _name="Output" conIdx="2" connection="recommended" description="All '
+               'results separated by @@LVMCP@@." inputs="value:%d.cat" type="string" uid="%d" '
+               'uid_parent="root" value=""/>' % (cat, uid))
+    uid += 1
+    new.append('  <Constant _name="zero" outputs="value:%d.value" type="int32" uid="%d" '
+               'uid_parent="root" value="0"/>' % (uid, uid))
+    zero = uid
+    uid += 1
+    new.append('  <Indicator _name="Return Code" conIdx="3" connection="recommended" '
+               'inputs="value:%d.value" type="int32" uid="%d" uid_parent="root" value="0"/>'
+               % (zero, uid))
+    xml = "\n".join(out + new + ["</VI>", '<?lvmcp pane="4815"?>', ""])
+    manifest = {"inputs": [n for n, _ in ins], "outputs": [[n, t] for n, t, _ in outs]}
+    return xml, manifest
+
+
 def attr_escape(s):
     return (s.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
             .replace(">", "&gt;"))
 
 
 def build_xml(spec):
-    text = open(os.path.join(VENDOR, spec["src"]), encoding="utf-8").read()
+    text = open(helper_source(spec["src"]), encoding="utf-8").read()
     lines = text.splitlines()
     out = []
     in_wires = {}
@@ -132,19 +252,32 @@ def compose(aixml_path, vi_path):
     return run_engine("aixml2vi.py", [aixml_path, vi_path])
 
 
+def _write_and_compose(vi, xml):
+    ET.fromstring(xml.split("<?lvmcp")[0])  # XML bien formado
+    xp = os.path.join(HELPERS, vi.replace(".vi", ".xml"))
+    open(xp, "w", encoding="utf-8").write(xml)
+    rc, so, se = compose(xp, os.path.join(HELPERS, vi))
+    print(vi, "rc=%d" % rc, (so + se).strip().splitlines()[-1:])
+    if rc:
+        print(se[-3000:])
+        sys.exit(1)
+
+
 def main():
+    import json
     sys.path.insert(0, HERE)
     os.makedirs(HELPERS, exist_ok=True)
+    only = set(sys.argv[1:])  # opcional: regenerar solo algunos
     for vi, spec in SPECS.items():
-        xml = build_xml(spec)
-        ET.fromstring(xml.split("<?lvmcp")[0])  # XML bien formado
-        xp = os.path.join(HELPERS, vi.replace(".vi", ".xml"))
-        open(xp, "w", encoding="utf-8").write(xml)
-        rc, so, se = compose(xp, os.path.join(HELPERS, vi))
-        print(vi, "rc=%d" % rc, (so + se).strip().splitlines()[-1:] )
-        if rc:
-            print(se[-3000:])
-            sys.exit(1)
+        if not only or vi[:-3] in only:
+            _write_and_compose(vi, build_xml(spec))
+    manifest = {}
+    for name in GENERIC:
+        xml, manifest[name + ".vi"] = adapt_generic(name)
+        if not only or name in only:
+            _write_and_compose(name + ".vi", xml)
+    with open(os.path.join(HELPERS, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=1, ensure_ascii=False)
 
 
 if __name__ == "__main__":

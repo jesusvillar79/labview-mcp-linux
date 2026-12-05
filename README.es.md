@@ -27,7 +27,7 @@ se comunica con LabVIEW mediante un add-on gRPC de Windows.
 
 Este repositorio solo añade un **puente fino para Linux**:
 
-* son **≈ 800 líneas** de Python y shell;
+* son **≈ 1 600 líneas** de Python y shell;
 * usa **sin modificar** el motor de Zühlke, que tiene **≈ 57 000 líneas** de Python;
 * cambia la capa exclusiva de Windows por `LabVIEWCLI`, la herramienta de línea de
   comandos de NI;
@@ -36,8 +36,8 @@ Este repositorio solo añade un **puente fino para Linux**:
 | | Autor |
 |---|---|
 | Motor pylabview (`vi2aixml`, `aixml2vi`), catálogo de *parts*, documentación AIXML, plantillas y *lint* | **Zühlke** (basado en [mefistotelis/pylabview](https://github.com/mefistotelis/pylabview)) |
-| VIs auxiliares originales `lvai_run_and_read_typed` y `lvai_exec_state` | **Zühlke** |
-| Servidor MCP para Linux, puente con LabVIEWCLI, adaptación de los auxiliares a `RunVI` e instalador | este repositorio |
+| Los VIs auxiliares (ejecutar, estado, clases, interfaces, accessors, iconos, ordenar diagrama, ejecutar N ms) y el orden de pasos que necesitan (proyecto desechable, VI portador de campos, verificar en el archivo) | **Zühlke** |
+| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI`, paso de la orquestación a Python e instalador | este repositorio |
 
 El motor **no se redistribuye aquí**. `setup.sh` lo descarga del release oficial de
 Zühlke, fijado en la versión v3.3.6. Si Zühlke publica soporte oficial para Linux, usa
@@ -52,7 +52,7 @@ Instruments (Emerson).
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>19 herramientas"]
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>27 herramientas"]
 
     subgraph Z["Zühlke labview-mcp v3.3.6 - sin cambios, MIT"]
         E["motor pylabview<br/>vi2aixml / aixml2vi"]
@@ -147,14 +147,22 @@ claude plugin disable labview-mcp@zuehlke-labview
 | `vi_to_aixml` | Convierte un VI en texto AIXML | no |
 | `vi_terminals` | Lista las entradas y salidas del VI y su posición en el conector | no |
 | `lint_aixml` | Revisa el AIXML antes de componer el VI | no |
-| `generate_vi` | Convierte el AIXML en `.vi`, guarda una copia `.bak-<fecha>` y verifica el resultado | sí |
+| `generate_vi` | Convierte el AIXML en `.vi`, guarda una copia `.bak-<fecha>`, **conserva el icono** del VI que ya existía, opcionalmente ordena el diagrama, y verifica el resultado | sí |
+| `tidy_diagram` | Ordena el diagrama con el *Clean Up Diagram* de LabVIEW | sí |
 | `check_vi` | Dice si el VI es ejecutable y qué errores tiene | sí |
 | `run_vi` | Ejecuta el VI con las entradas indicadas y devuelve los indicadores | sí |
+| `run_vi_for` | Ejecuta un VI que **no termina solo** (bucle de eventos o de sondeo) durante N ms, puede pulsar botones con `signals`, lee todos los controles e indicadores y lo aborta | sí |
 | `find_examples`, `find_vilib` | Busca ejemplos de NI y VIs de `vi.lib` | no |
 | `node_usage`, `warm_example_cache` | Da los nombres exactos de los terminales a partir de los ejemplos de NI | no |
 | `list_skeletons`, `get_skeleton` | Plantillas AIXML probadas (de Zühlke) | no |
 | `aixml_reference` | Referencia del formato AIXML, por secciones (de Zühlke) | no |
 | `describe_project` | Muestra el contenido de un `.lvproj` | no |
+| `create_class` | Crea un `.lvclass` con campos de private data, clase padre e interfaces, con el proveedor de clases de NI; se verifica en el archivo | sí |
+| `create_interface` | Crea una interfaz LabVIEW | sí |
+| `set_class_interfaces` | Cambia las interfaces que implementa una clase existente | sí |
+| `create_accessors` | VIs accessor de lectura/escritura de cada campo, con el asistente de LabVIEW | sí |
+| `describe_class` | Lee un `.lvclass`: clase o interfaz, padres, miembros, campos y tipos | no |
+| `close_project` | Guarda y cierra el proyecto activo en LabVIEW | sí |
 | `mass_compile` | Compila una carpeta | sí |
 | `run_vi_analyzer` | Ejecuta VI Analyzer, si está instalado | sí |
 | `run_unit_tests` | Ejecuta las pruebas de Unit Test Framework y genera un informe JUnit | sí |
@@ -174,19 +182,12 @@ Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**,
 
 ## Limitaciones respecto al plugin de Windows
 
-* **Editar un VI es regenerarlo:** se pierde la disposición del diagrama y puede
-  perderse el icono. Siempre se guarda una copia `.bak-<fecha>`; conviene usar git.
-* Todavía **no hay** herramientas para:
-  * clases e interfaces LVOOP;
-  * librerías `.lvlib`;
-  * DQMH;
-  * pruebas con Caraya, LUnit o VI Tester;
-  * iconos;
-  * documentación en Word.
-
-  En Windows, los 7 agentes de Zühlke cubren todo eso. Aquí se pueden añadir con más VIs
-  auxiliares, siguiendo el patrón de `build_helpers.py`.
-* `run_vi` necesita que el VI termine solo.
+* **Editar un VI es regenerarlo.** Ahora se conserva el icono y LabVIEW puede ordenar el
+  diagrama nuevo, pero no se mantiene la disposición ni las decoraciones que hiciste a mano.
+  Siempre se guarda una copia `.bak-<fecha>`; conviene usar git.
+* **Todavía no:** librerías `.lvlib`, DQMH, pruebas Caraya/LUnit/VI Tester, documentación en
+  Word y métodos (VIs miembro con terminales de clase). Los auxiliares de Zühlke para todo eso
+  existen y se pueden añadir con el mismo adaptador general (`build_helpers.py`, `GENERIC`).
 * Si ya tienes LabVIEW abierto con ventana, también escucha en el puerto 3363 y las
   herramientas usarán esa instancia.
 

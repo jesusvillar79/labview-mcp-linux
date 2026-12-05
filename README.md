@@ -27,7 +27,7 @@ executable that talks to LabVIEW through a Windows gRPC add-on.
 
 This repository adds only a **thin Linux bridge**:
 
-* **≈ 800 lines** of Python and shell;
+* **≈ 1,600 lines** of Python and shell;
 * Zühlke's engine has **≈ 57 000 lines** of Python, and this repository uses it
   **unchanged**;
 * the bridge replaces the Windows-only layer with NI's own `LabVIEWCLI`;
@@ -36,8 +36,8 @@ This repository adds only a **thin Linux bridge**:
 | | Author |
 |---|---|
 | pylabview engine (`vi2aixml`, `aixml2vi`), parts catalogue, AIXML docs, skeletons, lint | **Zühlke** (built on [mefistotelis/pylabview](https://github.com/mefistotelis/pylabview)) |
-| Original helper VIs `lvai_run_and_read_typed`, `lvai_exec_state` | **Zühlke** |
-| MCP server for Linux, LabVIEWCLI bridge, helper-VI adaptation for `RunVI`, install script | this repository |
+| The helper VIs (run, exec state, classes, interfaces, accessors, icons, diagram clean-up, run-for-N-ms) and the order of steps they need (throwaway project, field carrier VI, verify from the file) | **Zühlke** |
+| MCP server for Linux, LabVIEWCLI bridge, generic adapter of the helpers to `RunVI`, Python port of the orchestration, install script | this repository |
 
 The engine is **not redistributed** here. `setup.sh` downloads it from Zühlke's
 official release, pinned at v3.3.6. If Zühlke ships official Linux support, use theirs.
@@ -51,7 +51,7 @@ Instruments (Emerson).
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>19 tools"]
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>27 tools"]
 
     subgraph Z["Zühlke labview-mcp v3.3.6 - unchanged, MIT"]
         E["pylabview engine<br/>vi2aixml / aixml2vi"]
@@ -155,14 +155,22 @@ claude plugin disable labview-mcp@zuehlke-labview
 | `vi_to_aixml` | Converts a VI to AIXML text | no |
 | `vi_terminals` | Lists a VI's controls and indicators and their connector-pane positions | no |
 | `lint_aixml` | Checks AIXML before composing | no |
-| `generate_vi` | Turns AIXML into a `.vi`, keeps a `.bak-<date>` backup and verifies the result | yes |
+| `generate_vi` | Turns AIXML into a `.vi`, keeps a `.bak-<date>` backup, **keeps the existing icon**, optionally tidies the diagram, and verifies the result | yes |
+| `tidy_diagram` | LabVIEW's own *Clean Up Diagram* on a VI | yes |
 | `check_vi` | Says whether the VI is runnable and lists compile and linker errors | yes |
 | `run_vi` | Runs the VI with inputs and returns all indicator values | yes |
+| `run_vi_for` | Runs a VI that **never stops** (event or polling loop) for N ms, can press buttons through `signals`, reads every control and indicator, then aborts it | yes |
 | `find_examples`, `find_vilib` | Searches NI examples and reusable `vi.lib` VIs | no |
 | `node_usage`, `warm_example_cache` | Gives exact terminal names, learned from NI's shipping examples | no |
 | `list_skeletons`, `get_skeleton` | Proven AIXML templates (Zühlke) | no |
 | `aixml_reference` | AIXML format reference by section (Zühlke) | no |
 | `describe_project` | Lists the contents of a `.lvproj` | no |
+| `create_class` | Creates a `.lvclass` with private-data fields, parent class and interfaces, through NI's own class provider; verified from the file | yes |
+| `create_interface` | Creates a LabVIEW interface | yes |
+| `set_class_interfaces` | Changes the interfaces an existing class implements | yes |
+| `create_accessors` | Read/Write accessor VIs for every field, with LabVIEW's own wizard | yes |
+| `describe_class` | Reads a `.lvclass`: interface or class, parents, members, fields and types | no |
+| `close_project` | Saves and closes the active project in LabVIEW | yes |
 | `mass_compile` | Compiles a folder | yes |
 | `run_vi_analyzer` | Runs VI Analyzer, if installed | yes |
 | `run_unit_tests` | Runs Unit Test Framework tests and writes a JUnit report | yes |
@@ -182,22 +190,22 @@ Linux**, version 26.3.1. In that package `labview` is a symlink to `labviewcommu
 
 ## Limitations compared with Zühlke's Windows plugin
 
-* **Editing an existing VI means regenerating it.** The diagram layout and possibly the
-  icon are lost. A `.bak-<date>` backup is always written, and git is recommended.
-* There are **no tools yet** for LVOOP classes and interfaces, `.lvlib`, DQMH, Caraya,
-  LUnit or VI Tester, icons or Word documentation. Zühlke's seven agents cover these on
-  Windows. They can be added here with more helper VIs, following the pattern in
-  `build_helpers.py`.
-* `run_vi` needs the VI to finish on its own: an infinite loop runs until the timeout.
-* If you already have a LabVIEW window open, it also listens on port 3363 and the tools
-  use that instance.
+* **Editing an existing VI means regenerating it.** The icon is now kept and LabVIEW can tidy
+  the new diagram, but your own hand-made layout and decorations are not preserved. A
+  `.bak-<date>` backup is always written, and git is recommended.
+* **Not yet:** `.lvlib` libraries, DQMH, Caraya/LUnit/VI Tester tests, Word documentation,
+  and member VIs with class-typed terminals (methods). Zühlke's helpers for all of these exist
+  and can be added with the same generic adapter (`build_helpers.py`, `GENERIC`).
+* If you already have a LabVIEW window open, it also listens on port 3363 and the tools use
+  that instance.
 
 ## Repository layout
 
 ```
-server.py          MCP server (19 tools)
+server.py          MCP server (27 tools)
 lvenv.py           paths, engine runner, LabVIEWCLI wrapper
-build_helpers.py   adapts Zühlke's helper VIs to the RunVI connector pane
+lvclass.py         .lvproj / .lvclass files without LabVIEW (projects, field carrier, reader)
+build_helpers.py   adapts Zühlke's helper VIs to the RunVI connector pane (generic adapter)
 setup.sh           installer (downloads Zühlke's engine into engine/)
 vendor/            Zühlke's original helper-VI AIXML + their MIT licence
 test/              sample VIs: add, statistics, deliberately broken VI

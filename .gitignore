@@ -8,3 +8,5 @@ __pycache__/
 /helpers/*.vi
 # Copias de seguridad de generate_vi
 *.bak-*
+# Generados por build_helpers.py a partir del AIXML de Zühlke
+/helpers/

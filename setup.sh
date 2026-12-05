@@ -12,7 +12,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ENGINE="$HERE/engine"
 
 echo "==> Motor pylabview de Zühlke labview-mcp ${ZUEHLKE_VERSION}"
-if [[ -f "$ENGINE/scripts/aixml-pylabview/aixml2vi.py" && "${1:-}" != "--force-engine" ]]; then
+if [[ -f "$ENGINE/scripts/aixml-pylabview/aixml2vi.py" && -d "$ENGINE/helpers-src" \
+      && "${1:-}" != "--force-engine" ]]; then
     echo "    ya existe en engine/ (usa --force-engine para descargarlo otra vez)"
 else
     TMP="$(mktemp -d)"
@@ -38,6 +39,12 @@ else
     # Auxiliares originales que build_helpers.py adapta
     mkdir -p "$HERE/vendor"
     cp "$BIN/scripts/lvai_run_and_read_typed.xml" "$BIN/scripts/lvai_exec_state.xml" "$HERE/vendor/"
+    # Fuente AIXML de TODOS los VIs auxiliares de Zühlke (clases, iconos, diagrama, ...)
+    mkdir -p "$ENGINE/helpers-src"
+    cp "$BIN"/scripts/lv*.xml "$ENGINE/helpers-src/"
+    sed -i 's/\r$//' "$ENGINE"/helpers-src/*.xml
+    # Lector del private data de un .lvclass, sin LabVIEW
+    cp "$BIN/scripts/pylv-class-privatedata.py" "$ENGINE/scripts/"
     find "$TMP/zip" -maxdepth 2 -name LICENSE -exec cp {} "$HERE/vendor/LICENSE-labview-mcp" \; || true
     echo "    instalado en engine/"
 fi

@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lvenv  # noqa: E402
+import lvclass  # noqa: E402
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
 HERE = lvenv.HERE
@@ -44,8 +45,15 @@ needs outputs, an Indicator inputs; number uids from 4200; a terminal with conId
 connection= (omitted = required); a backslash in value is \\5C, a newline \\0A; no XML comment
 or processing instruction before/inside <VI> (after </VI> only, e.g. <?lvmcp pane="4815"?>).
 A Call target resolves by NAME against vi.lib/user.lib/instr.lib, never by path.
-Editing an existing VI = export, edit, regenerate: diagram layout is redone and the icon
-may be lost; generate_vi keeps a timestamped backup. Read aixml_reference for details.
+Editing an existing VI = export, edit, regenerate (generate_vi overwrite=true): it keeps a
+timestamped backup and the VI's ICON (keep_icon); pass tidy_diagram=true (or call
+tidy_diagram) to have LabVIEW clean up the regenerated diagram. Read aixml_reference.
+A VI that never stops (event/polling loop): run_vi_for (runs N ms, reads, aborts; can press
+buttons through `signals`), never run_vi.
+LVOOP: create_interface, then create_class (fields 'type.name[=default]', parent class,
+interfaces, project), then create_accessors; set_class_interfaces changes interfaces later;
+describe_class reads a .lvclass without LabVIEW. Member VIs with class terminals cannot be
+written in AIXML.
 LabVIEW runs headless on VI Server port 3363 (localhost); if the user's GUI LabVIEW is open,
 the tools use that instance instead.
 """
@@ -166,6 +174,51 @@ def _run_helper(helper, args, timeout=600):
     return out.split(lvenv.SEP.strip("\n")), txt
 
 
+_MANIFEST = None
+
+
+def _call(helper, inputs=None, timeout=600):
+    """Ejecuta un auxiliar de Zühlke adaptado (build_helpers.GENERIC) con sus entradas por
+    nombre. Devuelve ({salida: valor}, texto_cli). Las salidas no string llegan como XML de
+    LabVIEW y se convierten a valores Python."""
+    global _MANIFEST
+    if _MANIFEST is None:
+        with open(os.path.join(lvenv.HELPERS, "manifest.json"), encoding="utf-8") as f:
+            _MANIFEST = json.load(f)
+    spec = _MANIFEST[helper + ".vi"]
+    inputs = inputs or {}
+    unknown = set(inputs) - set(spec["inputs"])
+    if unknown:
+        raise ValueError("%s no tiene las entradas %s" % (helper, sorted(unknown)))
+    args = [str(inputs.get(n, "")) for n in spec["inputs"]]
+    parts, txt = _run_helper(helper + ".vi", args, timeout=timeout)
+    if parts is None:
+        return None, txt
+    res = {}
+    for (name, typ), raw in zip(spec["outputs"], parts):
+        raw = raw.strip("\n")
+        if typ == "string":
+            res[name] = raw
+        else:
+            try:
+                res[name] = _lv_xml_to_py(ET.fromstring(raw))
+            except ET.ParseError:
+                res[name] = raw
+    return res, txt
+
+
+def _error_of(res, *names):
+    """Primer cluster de error con status=True entre las salidas indicadas (o el trío
+    status/code/source sueltos)."""
+    for n in names:
+        e = res.get(n)
+        if isinstance(e, dict) and (e.get("status") or e.get("code")):
+            return {"code": e.get("code"), "source": e.get("source")}
+    if res.get("status") or res.get("code"):
+        return {"code": res.get("code"), "source": res.get("source")}
+    return None
+
+
 def _exec_state(vi_path):
     parts, txt = _run_helper("mcp_exec_state.vi", [_abs(vi_path)])
     if parts is None:
@@ -225,21 +278,81 @@ def lint_aixml(aixml_path: str) -> str:
     return (r.stdout + r.stderr).strip() or "sin hallazgos"
 
 
+def _signature(vi_path):
+    """Huella del diagrama (cuántos elementos de cada clase) para detectar que LabVIEW guardó
+    una copia vieja en memoria encima del VI nuevo."""
+    rc, so, _ = _export(vi_path)
+    if rc != 0:
+        return None
+    tags = re.findall(r"<([A-Z][A-Za-z]*) ", so)
+    return sorted((t, tags.count(t)) for t in set(tags))
+
+
+def _save_icon(vi_path):
+    """Guarda el icono actual del VI en un PNG temporal (lvdoc_get_icon)."""
+    png = os.path.join(lvenv.WORK, "icon-%s.png" % hashlib.sha1(vi_path.encode()).hexdigest()[:12])
+    if os.path.exists(png):
+        os.remove(png)
+    res, txt = _call("lvdoc_get_icon", {"VI Path": vi_path, "Read Back Path": png}, timeout=180)
+    if res is None or _error_of(res) or not os.path.exists(png):
+        return None, (res and _error_of(res)) or txt[-400:]
+    return png, None
+
+
+def _restore_icon(vi_path, png):
+    """Pone el icono guardado al VI regenerado y comprueba que el diagrama sigue siendo el nuevo."""
+    before = _signature(vi_path)
+    keep = vi_path + ".pre-icon"
+    shutil.copy2(vi_path, keep)
+    try:
+        res, txt = _call("lvdoc_set_icon", {"VI Path": vi_path, "Icon File Path": png,
+                                            "Read Back Path": png + ".check.png"}, timeout=180)
+        err = _error_of(res) if res is not None else txt[-400:]
+        if err:
+            shutil.copy2(keep, vi_path)
+            return {"restored": False, "error": err}
+        if before is not None and _signature(vi_path) != before:
+            # LabVIEW tenía cargada la versión anterior y la guardó encima: deshacer
+            shutil.copy2(keep, vi_path)
+            return {"restored": False, "error": "LabVIEW tenía en memoria la versión anterior "
+                    "del VI; no se aplicó el icono para no perder el diagrama nuevo. Cierra el "
+                    "VI en LabVIEW (o close_labview) y repite."}
+        return {"restored": True}
+    finally:
+        for f in (keep, png + ".check.png"):
+            if os.path.exists(f):
+                os.remove(f)
+
+
+def _cleanup(vi_path):
+    res, txt = _call("lvai_cleanup_diagram", {"vi path": vi_path}, timeout=300)
+    if res is None:
+        return {"ok": False, "cli": txt[-1500:]}
+    err = _error_of(res, "error out")
+    return {"ok": err is None, "error": err}
+
+
 @mcp.tool()
 def generate_vi(aixml_path: str, vi_path: str, overwrite: bool = False,
-                verify: bool = True) -> dict:
+                verify: bool = True, keep_icon: bool = True,
+                tidy_diagram: bool = False) -> dict:
     """Compone un .vi desde un archivo AIXML (escríbelo antes con la herramienta Write).
     Si el VI existe hace falta overwrite=true y se guarda una copia .bak-<fecha>.
+    keep_icon (por defecto): si el VI ya existía, conserva su icono (AIXML no lo lleva).
+    tidy_diagram: después ordena el diagrama con el "Clean Up Diagram" de LabVIEW.
     Con verify=true lo abre en LabVIEW y devuelve si es ejecutable y sus errores."""
     src, dst = _abs(aixml_path), _abs(vi_path)
     if not os.path.exists(src):
         return {"ok": False, "error": "no existe %s" % src}
     backup = None
+    icon_png, icon_note = None, None
     if os.path.exists(dst):
         if not overwrite:
             return {"ok": False, "error": "%s ya existe; usa overwrite=true" % dst}
         backup = dst + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         shutil.copy2(dst, backup)
+        if keep_icon:
+            icon_png, icon_note = _save_icon(dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = dst + ".tmp-mcp.vi"
     rc, so, se = lvenv.run_engine("aixml2vi.py", [src, tmp], timeout=600)
@@ -253,6 +366,13 @@ def generate_vi(aixml_path: str, vi_path: str, overwrite: bool = False,
     os.replace(tmp, dst)
     res = {"ok": True, "vi": dst, "bytes": os.path.getsize(dst), "backup": backup,
            "composerLog": "\n".join(so.strip().splitlines()[-6:])}
+    if icon_png:
+        res["icon"] = _restore_icon(dst, icon_png)
+        os.remove(icon_png)
+    elif backup and keep_icon:
+        res["icon"] = {"restored": False, "error": icon_note}
+    if tidy_diagram:
+        res["tidy"] = _cleanup(dst)
     if verify:
         st = _exec_state(dst)
         res["check"] = st
@@ -289,6 +409,323 @@ def run_vi(vi_path: str, inputs: dict | None = None, timeout_s: int = 120) -> di
     ok = not (isinstance(err, dict) and err.get("status"))
     return {"ok": ok and vals is not None, "values": vals if vals is not None else parts[0],
             "error": err}
+
+
+@mcp.tool()
+def tidy_diagram(vi_path: str) -> dict:
+    """Ordena el diagrama de un VI con el "Clean Up Diagram" de LabVIEW y lo guarda.
+    Útil después de regenerar un VI (la composición desde AIXML redistribuye el diagrama)."""
+    p = _abs(vi_path)
+    if not os.path.exists(p):
+        return {"ok": False, "error": "no existe %s" % p}
+    return _cleanup(p)
+
+
+@mcp.tool()
+def run_vi_for(vi_path: str, run_ms: int = 2000, inputs: dict | None = None,
+               signals: dict | None = None, signal_gap_ms: int = 200) -> dict:
+    """Ejecuta un VI que NO termina solo (bucle de eventos o de sondeo): lo arranca, asigna
+    `inputs`, lo deja correr `run_ms`, escribe `signals` con Value (Signaling) (p. ej.
+    {"Stop": "true"} o un botón), lee TODOS los controles e indicadores y lo ABORTA.
+    Los valores van como texto, uno por control (sin saltos de línea)."""
+    inputs, signals = inputs or {}, signals or {}
+    txt_of = lambda d: "\n".join(str(v).lower() if isinstance(v, bool) else str(v)
+                                 for v in d.values())
+    res, txt = _call("lvai_run_for_ms", {
+        "VI Path": _abs(vi_path),
+        "Input Names": "\n".join(inputs), "Input Values": txt_of(inputs),
+        "run for ms": str(run_ms),
+        "Signal Names": "\n".join(signals), "Signal Values": txt_of(signals),
+        "signal gap ms": str(signal_gap_ms), "press latched by key": "FALSE",
+    }, timeout=run_ms // 1000 + 180)
+    if res is None:
+        return {"ok": False, "cli": txt[-2500:]}
+    vals = _parse_values(res.get("values xml", ""))
+    err = _parse_error(res.get("error xml", "")) if res.get("error xml") else None
+    sig = _parse_error(res.get("signal error xml", "")) if res.get("signal error xml") else None
+    bad = lambda e: isinstance(e, dict) and e.get("status")
+    stopped = False
+    if bad(err) and err.get("code") == 1000 and "Abort VI" in (err.get("source") or ""):
+        # el VI ya había terminado (p. ej. por una señal Stop): no había nada que abortar
+        err, stopped = None, True
+    return {"ok": vals is not None and not bad(err), "values": vals or res.get("values xml"),
+            "stoppedOnItsOwn": stopped, "error": err if bad(err) else None,
+            "signalError": sig if bad(sig) else None}
+
+
+# ------------------------------------------------------------------ proyectos y clases LVOOP
+def _close_active_project():
+    res, txt = _call("lvai_close_active_project", timeout=180)
+    if res is None:
+        return {"closed": False, "cli": txt[-600:]}
+    # 1055 = no había proyecto activo: no es un fallo
+    return {"closed": not res.get("status"), "code": res.get("code"),
+            "nothingToClose": res.get("code") == 1055}
+
+
+def _open_project(path):
+    res, txt = _call("lvai_open_project", {"project path": path}, timeout=300)
+    if res is None:
+        return {"ok": False, "cli": txt[-1500:]}
+    err = _error_of(res, "error out")
+    return {"ok": err is None, "error": err}
+
+
+def _work(name):
+    d = os.path.join(lvenv.WORK, "classes", "%s-%s" % (
+        re.sub(r"\W+", "_", name), datetime.datetime.now().strftime("%H%M%S%f")))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _owner_result(path, steps, project_path, wanted_fields=None):
+    """Verificación leyendo el ARCHIVO .lvclass (sin LabVIEW)."""
+    info, fields = lvclass.private_data_fields(path, lvenv.WORK)
+    info.pop("_ctl", None)
+    res = {"ok": True, "path": path, "steps": steps, "class": info, "fields": fields}
+    if project_path:
+        res["project"] = _abs(project_path)
+    if wanted_fields is not None:
+        got = [f["name"] for f in fields]
+        missing = [n for _, n, _ in wanted_fields if n not in got]
+        if missing:
+            res["ok"] = False
+            res["error"] = "faltan campos en el private data: %s" % missing
+    return res
+
+
+@mcp.tool()
+def create_class(class_name: str, directory: str, fields: str = "",
+                 parent_class_path: str = "", parent_interfaces: list[str] | None = None,
+                 project_path: str = "", overwrite: bool = False) -> dict:
+    """Crea una clase LabVIEW (.lvclass) con su private data, usando los VIs PROPIOS de NI
+    (Add Class to Project, Add Member Data) a través del auxiliar de Zühlke.
+    fields: 'tipo.nombre[=defecto]' separados por comas, p. ej.
+      'string.Fabricante,double.Ganancia=1,bool.Activo'. Tipos: string, path, bool, double,
+      single, timestamp, int8..int64, uint8..uint64 (sin clusters/arrays/enums).
+    parent_class_path: .lvclass padre (herencia). parent_interfaces: rutas de interfaces.
+    project_path: .lvproj donde listar la clase (se crea si no existe). LabVIEW trabaja en un
+    proyecto desechable y nunca abre ni guarda el tuyo. Los accessors van aparte
+    (create_accessors). Se verifica leyendo el archivo .lvclass."""
+    try:
+        parsed = lvclass.parse_fields(fields)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    d = _abs(directory)
+    class_path = os.path.join(d, class_name + ".lvclass")
+    if os.path.exists(class_path) and not overwrite:
+        return {"ok": False, "error": "%s ya existe (overwrite=true la reemplaza y pierde sus "
+                "miembros)" % class_path}
+    parent = _abs(parent_class_path) if parent_class_path else ""
+    ifaces = [_abs(p) for p in (parent_interfaces or [])]
+    for p in ([parent] if parent else []) + ifaces:
+        if not os.path.exists(p):
+            return {"ok": False, "error": "no existe %s" % p}
+    for p in ifaces:
+        if not lvclass.read_class(p)["isInterface"]:
+            return {"ok": False, "error": "%s no es una interfaz" % p}
+    os.makedirs(d, exist_ok=True)
+    if os.path.exists(class_path):
+        shutil.copy2(class_path, class_path + ".bak-" +
+                     datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        os.remove(class_path)
+    work = _work(class_name)
+    steps = [{"step": "closeActiveProject", **_close_active_project()}]
+    # 1. proyecto desechable (con el padre, si hay)
+    scratch = os.path.join(work, class_name + "-scratch.lvproj")
+    lvclass.write_project(scratch, [(os.path.basename(parent), parent)] if parent else [])
+    op = _open_project(scratch)
+    steps.append({"step": "openScratchProject", **op})
+    if not op["ok"]:
+        return {"ok": False, "steps": steps, "error": "LabVIEW no pudo abrir el proyecto "
+                "desechable; el proveedor de clases de NI necesita uno activo"}
+    try:
+        # 2. VI portador con un control por campo (siempre, aunque no haya campos)
+        carrier_xml = os.path.join(work, class_name + "-fields.xml")
+        carrier = os.path.join(work, class_name + "-fields.vi")
+        open(carrier_xml, "w", encoding="utf-8").write(lvclass.carrier_aixml(class_name, parsed))
+        rc, so, se = lvenv.run_engine("aixml2vi.py", [carrier_xml, carrier], timeout=300)
+        steps.append({"step": "carrier", "ok": rc == 0 and os.path.exists(carrier)})
+        if not os.path.exists(carrier):
+            return {"ok": False, "steps": steps, "error": (se or so)[-1500:]}
+        # 3. NI: Add Class + Add Member Data
+        res, txt = _call("lvai_create_class", {
+            "class path": class_path, "parent class path": parent, "carrier vi path": carrier,
+            "parent interface paths": "|".join(ifaces), "parent interface count": str(len(ifaces)),
+        }, timeout=600)
+        if res is None:
+            return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+        steps.append({"step": "provider", **res})
+        err = _error_of(res, "error out")
+        if err or not os.path.exists(class_path):
+            return {"ok": False, "steps": steps, "error": err or "no se creó la clase"}
+        if parent and not res.get("parent opened"):
+            return {"ok": False, "steps": steps, "error": "la clase se creó SIN su padre: %s "
+                    "no se pudo abrir" % parent}
+    finally:
+        # 4. cerrar el desechable (nunca el proyecto del usuario)
+        steps.append({"step": "closeScratchProject", **_close_active_project()})
+    if project_path:
+        steps.append({"step": "projectEntry",
+                      "action": lvclass.add_class_to_project(_abs(project_path), class_path)})
+    return _owner_result(class_path, steps, project_path, parsed)
+
+
+@mcp.tool()
+def create_interface(interface_name: str, directory: str,
+                     parent_interfaces: list[str] | None = None,
+                     project_path: str = "", overwrite: bool = False) -> dict:
+    """Crea una INTERFAZ LabVIEW (.lvclass sin private data) con el VI propio de NI
+    (Add Interface to Project). parent_interfaces: interfaces de las que hereda.
+    Los métodos se añaden después; una clase la implementa con create_class
+    (parent_interfaces) o set_class_interfaces."""
+    d = _abs(directory)
+    path = os.path.join(d, interface_name + ".lvclass")
+    if os.path.exists(path) and not overwrite:
+        return {"ok": False, "error": "%s ya existe" % path}
+    ifaces = [_abs(p) for p in (parent_interfaces or [])]
+    for p in ifaces:
+        if not os.path.exists(p) or not lvclass.read_class(p)["isInterface"]:
+            return {"ok": False, "error": "%s no existe o no es una interfaz" % p}
+    os.makedirs(d, exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    work = _work(interface_name)
+    steps = [{"step": "closeActiveProject", **_close_active_project()}]
+    scratch = os.path.join(work, interface_name + "-scratch.lvproj")
+    lvclass.write_project(scratch, [(os.path.basename(p), p) for p in ifaces])
+    op = _open_project(scratch)
+    steps.append({"step": "openScratchProject", **op})
+    if not op["ok"]:
+        return {"ok": False, "steps": steps, "error": "no se pudo abrir el proyecto desechable"}
+    try:
+        res, txt = _call("lvai_create_interface", {
+            "interface path": path, "parent interface paths": "|".join(ifaces),
+            "parent interface count": str(len(ifaces))}, timeout=600)
+        if res is None:
+            return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+        steps.append({"step": "provider", **res})
+        err = _error_of(res, "error out")
+        if err or not os.path.exists(path):
+            return {"ok": False, "steps": steps, "error": err or "no se creó la interfaz"}
+    finally:
+        steps.append({"step": "closeScratchProject", **_close_active_project()})
+    if project_path:
+        steps.append({"step": "projectEntry",
+                      "action": lvclass.add_class_to_project(_abs(project_path), path)})
+    res = _owner_result(path, steps, project_path)
+    if not res["class"]["isInterface"]:
+        res["ok"] = False
+        res["error"] = "el archivo no quedó marcado como interfaz"
+    return res
+
+
+@mcp.tool()
+def set_class_interfaces(class_path: str, interface_paths: list[str]) -> dict:
+    """Escribe la lista COMPLETA de interfaces que implementa una clase (reemplaza la que
+    tenía: incluye también las que quieras conservar) y guarda la clase."""
+    cp = _abs(class_path)
+    ifaces = [_abs(p) for p in interface_paths]
+    for p in ifaces:
+        if not os.path.exists(p) or not lvclass.read_class(p)["isInterface"]:
+            return {"ok": False, "error": "%s no existe o no es una interfaz" % p}
+    shutil.copy2(cp, cp + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    # como los demás proveedores de NI, necesita un proyecto activo: uno desechable
+    work = _work(os.path.basename(cp))
+    _close_active_project()
+    scratch = os.path.join(work, "interfaces-scratch.lvproj")
+    lvclass.write_project(scratch, [(os.path.basename(p), p) for p in [cp] + ifaces])
+    op = _open_project(scratch)
+    if not op["ok"]:
+        return {"ok": False, "error": "no se pudo abrir el proyecto desechable", "open": op}
+    try:
+        res, txt = _call("lvai_set_class_interfaces", {
+            "class path": cp, "interface paths": "|".join(ifaces),
+            "interface count": str(len(ifaces))}, timeout=300)
+    finally:
+        _close_active_project()
+    if res is None:
+        return {"ok": False, "cli": txt[-2000:]}
+    err = _error_of(res, "class open error", "write interfaces error", "save class error",
+                    "error out")
+    out = {"ok": err is None and res.get("interfaces opened") == len(ifaces),
+           "interfacesOpened": res.get("interfaces opened"), "error": err,
+           "class": lvclass.read_class(cp)}
+    out["class"].pop("_ctl", None)
+    return out
+
+
+@mcp.tool()
+def create_accessors(class_path: str, access: str = "R/W", dynamic_dispatch: bool = True,
+                     error_terminals: bool = True, property_nodes: bool = False,
+                     virtual_folder: str = "") -> dict:
+    """Crea los VIs accessor (Read/Write) de cada campo del private data con el asistente
+    propio de LabVIEW ("VI for Data Member Access") y los guarda junto a la clase.
+    access: "Read", "Write" o "R/W". Hazlo una vez por clase, justo después de crearla."""
+    cp = _abs(class_path)
+    names = ["Read", "Write", "R/W"]
+    if access not in names:
+        return {"ok": False, "error": "access debe ser uno de %s" % names}
+    info = lvclass.read_class(cp)
+    info.pop("_ctl", None)
+    if not info["privateData"]:
+        return {"ok": False, "error": "la clase no tiene private data"}
+    work = _work(os.path.basename(cp))
+    steps = [{"step": "closeActiveProject", **_close_active_project()}]
+    scratch = os.path.join(work, "accessors-scratch.lvproj")
+    lvclass.write_project(scratch, [(os.path.basename(cp), cp)])
+    op = _open_project(scratch)
+    steps.append({"step": "openScratchProject", **op})
+    if not op["ok"]:
+        return {"ok": False, "steps": steps, "error": "no se pudo abrir el proyecto desechable"}
+    created, frm, total = {"read": [], "write": []}, 0, None
+    try:
+        for _ in range(100):
+            res, txt = _call("lvai_create_accessors", {
+                "class path": cp, "pdc name": info["privateData"],
+                "vi type": "0" if dynamic_dispatch else "1",
+                "access ui": str(names.index(access)),
+                "include error terminals": "1" if error_terminals else "0",
+                "property nodes": "1" if property_nodes else "0",
+                "virtual folder": virtual_folder,
+                "from field": str(frm), "take fields": "2"}, timeout=600)
+            if res is None:
+                return {"ok": False, "steps": steps, "cli": txt[-2000:]}
+            err = _error_of(res)
+            steps.append({"step": "slice", "from": frm, "fields": res.get("fields in this call"),
+                          "classIndex": res.get("class index"), "error": err})
+            if err or res.get("class index") == -1:
+                return {"ok": False, "steps": steps, "created": created,
+                        "error": err or "la clase no está en el proyecto activo"}
+            created["read"] += res.get("read saved paths") or []
+            created["write"] += res.get("write saved paths") or []
+            total = res.get("field count") or 0
+            n = res.get("fields in this call") or 0
+            frm += n
+            if n == 0 or frm >= total:
+                break
+    finally:
+        steps.append({"step": "closeScratchProject", **_close_active_project()})
+    after = lvclass.read_class(cp)
+    after.pop("_ctl", None)
+    return {"ok": True, "fieldCount": total, "created": created, "steps": steps,
+            "members": after["members"]}
+
+
+@mcp.tool()
+def describe_class(class_path: str) -> dict:
+    """Lee un .lvclass SIN LabVIEW: si es interfaz, padres, miembros y campos del private
+    data (con su tipo)."""
+    info, fields = lvclass.private_data_fields(_abs(class_path), lvenv.WORK)
+    info.pop("_ctl", None)
+    info["fields"] = fields
+    return info
+
+
+@mcp.tool()
+def close_project() -> dict:
+    """Guarda y cierra el proyecto activo en LabVIEW (libera sus clases de memoria)."""
+    return _close_active_project()
 
 
 @mcp.tool()

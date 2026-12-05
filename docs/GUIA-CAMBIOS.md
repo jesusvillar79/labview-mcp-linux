@@ -8,7 +8,7 @@ Guía y resumen de los cambios: de **Zühlke labview-mcp**, que solo funciona en
 > **El mérito es de Zühlke.** El motor que entiende los VIs, el formato AIXML, los VIs
 > auxiliares y la documentación son trabajo de
 > [Zühlke labview-mcp](https://github.com/Zuehlke/labview-mcp) (MIT). Esta guía explica
-> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 800 líneas propias frente a
+> solo cómo se conectó ese trabajo con LabVIEW en Linux: unas 1 600 líneas propias frente a
 > unas 57 000 de Zühlke, que se usan sin modificar.
 
 ---
@@ -140,7 +140,7 @@ Con eso se obtienen:
 
 * SDK `mcp` 2.3. En la versión 2 `FastMCP` pasó a llamarse
   `from mcp.server.mcpserver import MCPServer`.
-* Tiene 19 herramientas, que se agrupan así:
+* Tiene 27 herramientas (19 al principio y 8 más en la fase 1, §4.6), que se agrupan así:
   * Las de texto (AIXML, *lint*, plantillas y referencia) funcionan sin LabVIEW.
   * Las de ejecución (`generate_vi`, `check_vi`, `run_vi` y `mass_compile`) usan LabVIEW.
   * También hay herramientas de búsqueda: ejemplos, `vi.lib` y una caché de ejemplos
@@ -166,7 +166,66 @@ Con eso se obtienen:
 | `lvai_example_index`, `lvai_palette_index` | `find_examples`, `find_vilib`, `node_usage` |
 | `lvai_aixml_reference` | `aixml_reference` |
 | `lvai_describe_project` | `describe_project` |
-| Clases, interfaces, `.lvlib`, DQMH, Caraya, LUnit, VI Tester, iconos, Word | **No disponible todavía** |
+| `lvai_layout_diagram` (la parte de ordenar) | `tidy_diagram`, `generate_vi tidy_diagram=true` |
+| `lvai_set_vi_icon` (conservar el icono al editar) | `generate_vi keep_icon=true` (por defecto) |
+| `lvai_run_vi_as_top_level` con tiempo límite | `run_vi_for` |
+| `lvai_create_class`, `lvai_create_interface`, `lvai_set_class_interfaces`, `lvai_create_accessors` | los mismos nombres sin `lvai_` |
+| `lvai_describe_class`, `lvai_close_active_project` | `describe_class`, `close_project` |
+| `.lvlib`, DQMH, Caraya, LUnit, VI Tester, métodos de clase, Word | **No disponible todavía** |
+
+
+### 4.6 Fase 1: adaptador general, iconos, VIs que no terminan y clases LVOOP
+
+El release de Zühlke trae el AIXML de unos 140 VIs auxiliares. Casi todos tienen **solo
+controles de texto**, a propósito, para poder asignarlos por VI Server. Por eso basta una regla
+general para adaptarlos a `LabVIEWCLI RunVI` (`build_helpers.py`, lista `GENERIC`):
+
+* cada control de texto del nivel raíz pasa a ser un Index Array sobre `Inputs`, con el mismo
+  nombre de cable;
+* `error in` pasa a ser una constante "sin error";
+* cada indicador del nivel raíz va a `Output`: los de texto tal cual y los de otro tipo con
+  *Flatten To XML*, que el servidor vuelve a convertir en valores de Python;
+* los terminales que están dentro de una estructura se quedan donde están;
+* el orden de entradas y salidas se guarda en `helpers/manifest.json`, así el servidor llama
+  a cada auxiliar por el nombre de sus entradas (`_call`).
+
+`setup.sh` copia todas las fuentes de los auxiliares de Zühlke a `engine/helpers-src/`. Añadir
+otro auxiliar es una línea en `GENERIC` y una herramienta en `server.py`.
+
+Lo que añade la fase 1, y lo que hubo que aprender en Linux:
+
+| Función | Auxiliar(es) de Zühlke | Notas |
+|---|---|---|
+| Conservar el icono al regenerar un VI | `lvdoc_get_icon`, `lvdoc_set_icon` | Se guarda el icono en un PNG antes de componer y se vuelve a poner después. Si LabVIEW todavía tiene en memoria el VI ANTIGUO, poner el icono guardaría esa copia vieja encima del archivo nuevo; por eso se saca una huella del diagrama antes y después y, en ese caso, se deshace el cambio. |
+| Ordenar el diagrama | `lvai_cleanup_diagram` | El *Clean Up Diagram* de LabVIEW, guardado en el mismo archivo. |
+| Ejecutar un VI que no termina solo | `lvai_run_for_ms` | Lo ejecuta N ms, escribe `signals` con Value (Signaling), lee todos los terminales y lo aborta. Si una señal hizo que el VI terminara solo, el aborto responde error 1000, que no es un fallo. |
+| Clases, interfaces y accessors | `lvai_open_project`, `lvai_create_class`, `lvai_create_interface`, `lvai_set_class_interfaces`, `lvai_create_accessors`, `lvai_close_active_project` | Los proveedores de clases de NI dan **error 1055** si no hay un proyecto activo. Como en el servidor de Zühlke, LabVIEW trabaja en un **proyecto desechable**, nunca en el tuyo: la clase se añade a tu `.lvproj` después, editando el texto. |
+
+Cómo se ejecuta `create_class` (el orden es el de Zühlke, pasado desde `ClassTools.cs`):
+
+```mermaid
+flowchart TD
+    A["cerrar el proyecto activo, si hay"] --> B["escribir un .lvproj desechable<br/>(con la clase padre, si hay)"]
+    B --> C["lvai_open_project"]
+    C --> D["componer un VI portador:<br/>un control por campo"]
+    D --> E["lvai_create_class<br/>Add Class + Add Member Data de NI"]
+    E --> F["cerrar el proyecto desechable"]
+    F --> G["añadir la clase a TU .lvproj<br/>(editando el texto, sin LabVIEW)"]
+    G --> H["verificar en el archivo .lvclass:<br/>campos, padres, si es interfaz"]
+```
+
+`describe_class` lee un `.lvclass` sin LabVIEW. El control de private data va dentro del
+archivo de la clase como `NI.LVClass.FlattenedPrivateDataCTL`, codificado en texto de 6 bits.
+Se decodifica, se extrae el `.ctl` con pylabview y los nombres y tipos de los campos se leen de
+su tabla de tipos (VCTP, el cluster llamado *Cluster of class private data*).
+
+Medido en LabVIEW 2026 Community para Linux:
+
+* una interfaz, una clase con tres campos que la implementa y una clase hija, todas en un
+  mismo proyecto: 40 s;
+* seis accessors: 31 s;
+* un VI con bucle ejecutado 1 s: se leyeron 49 iteraciones y luego se abortó;
+* un ejemplo de NI regenerado conserva el icono idéntico byte a byte.
 
 ---
 
@@ -246,9 +305,16 @@ Formato de las entradas de `run_vi`:
 
 ## 9. Limitaciones
 
-* **Editar es regenerar.** Se pierde la disposición del diagrama y el icono. Siempre se
-  crea una copia `.bak-<fecha>`. Usa git.
-* Sin clases LVOOP, `.lvlib`, DQMH, frameworks de test (salvo UTF con
-  `run_unit_tests`), iconos ni documentación Word. Se pueden añadir con nuevos VIs
-  auxiliares en `build_helpers.py`, siguiendo el mismo patrón.
+* **Editar es regenerar.** Se conserva el icono (`keep_icon`) y LabVIEW puede ordenar el
+  diagrama nuevo (`tidy_diagram`), pero se pierden la disposición y las decoraciones hechas a
+  mano. Siempre se crea una copia `.bak-<fecha>`. Usa git.
+* Todavía no hay soporte para:
+  * librerías `.lvlib`;
+  * DQMH;
+  * VIs miembro con terminales de clase (métodos, overrides);
+  * frameworks de pruebas, salvo Unit Test Framework con `run_unit_tests`;
+  * documentación Word.
+
+  Los auxiliares de Zühlke para todo eso existen; cada uno es una entrada más en `GENERIC` y
+  su herramienta.
 * VI Server con acceso `+*` expone LabVIEW a la red. Limítalo a localhost (ver §5).

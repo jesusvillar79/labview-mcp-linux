@@ -15,7 +15,7 @@ Linux**.
 > * the documentation.
 >
 > This guide only explains how that work was connected to LabVIEW on Linux. The bridge is
-> about 800 lines of our own code. It drives about 57,000 lines of Zühlke's code, which
+> about 1,600 lines of our own code. It drives about 57,000 lines of Zühlke's code, which
 > are used unchanged.
 
 ---
@@ -162,7 +162,7 @@ This produces two helpers:
 
 * It uses the `mcp` SDK 2.3. In version 2, `FastMCP` became
   `from mcp.server.mcpserver import MCPServer`.
-* It has 19 tools:
+* It has 27 tools (19 at first, 8 more in phase 1, §4.6):
   * **text tools** (AIXML, lint, skeletons, reference) work without LabVIEW;
   * **execution tools** (`generate_vi`, `check_vi`, `run_vi`, `mass_compile`) use
     LabVIEW;
@@ -192,7 +192,66 @@ This produces two helpers:
 | `lvai_example_index`, `lvai_palette_index` | `find_examples`, `find_vilib`, `node_usage` |
 | `lvai_aixml_reference` | `aixml_reference` |
 | `lvai_describe_project` | `describe_project` |
-| Classes, interfaces, `.lvlib`, DQMH, Caraya, LUnit, VI Tester, icons, Word | **not yet available** |
+| `lvai_layout_diagram` (clean-up part) | `tidy_diagram`, `generate_vi tidy_diagram=true` |
+| `lvai_set_vi_icon` (keeping the icon on an edit) | `generate_vi keep_icon=true` (default) |
+| `lvai_run_vi_as_top_level` with a time limit | `run_vi_for` |
+| `lvai_create_class`, `lvai_create_interface`, `lvai_set_class_interfaces`, `lvai_create_accessors` | same names without `lvai_` |
+| `lvai_describe_class`, `lvai_close_active_project` | `describe_class`, `close_project` |
+| `.lvlib`, DQMH, Caraya, LUnit, VI Tester, class methods, Word | **not yet available** |
+
+
+### 4.6 Phase 1: a generic adapter, icons, endless VIs and LVOOP classes
+
+Zühlke's release ships the AIXML source of about 140 helper VIs. Almost all of them take
+**only string controls**, by design, so they can be set over VI Server. That makes one
+generic rule enough to adapt them to `LabVIEWCLI RunVI` (`build_helpers.py`, list `GENERIC`):
+
+* each root-level string control becomes an Index Array over `Inputs`, with the same wire
+  name;
+* `error in` becomes a "no error" constant;
+* every root-level indicator goes into `Output`: strings as they are, any other type through
+  *Flatten To XML*, which the server turns back into Python values;
+* terminals inside a structure stay where they are;
+* the order of inputs and outputs is written to `helpers/manifest.json`, so the server calls a
+  helper by input name (`_call`).
+
+`setup.sh` copies all of Zühlke's helper sources to `engine/helpers-src/`, so adding another
+helper is one line in `GENERIC` plus a tool in `server.py`.
+
+What phase 1 adds, and what had to be learned on Linux:
+
+| Feature | Zühlke helper(s) | Notes |
+|---|---|---|
+| Keep the icon when a VI is regenerated | `lvdoc_get_icon`, `lvdoc_set_icon` | The icon is saved to a PNG before composing and put back afterwards. If LabVIEW still holds the OLD VI in memory, setting the icon would save that old copy over the new file, so the diagram is fingerprinted before and after and the change is undone in that case. |
+| Tidy the diagram | `lvai_cleanup_diagram` | LabVIEW's own *Clean Up Diagram*, saved in place. |
+| Run a VI that never stops | `lvai_run_for_ms` | Runs N ms, writes `signals` with Value (Signaling), reads every terminal, aborts. If a signal made the VI stop by itself, the abort answers error 1000, which is not a failure. |
+| Classes, interfaces, accessors | `lvai_open_project`, `lvai_create_class`, `lvai_create_interface`, `lvai_set_class_interfaces`, `lvai_create_accessors`, `lvai_close_active_project` | NI's class providers answer **error 1055** unless a project is active. As in Zühlke's server, LabVIEW works in a **throwaway project**, never in yours: the class entry is written into your `.lvproj` afterwards as text. |
+
+How `create_class` runs (the order is Zühlke's, ported from `ClassTools.cs`):
+
+```mermaid
+flowchart TD
+    A["close any active project"] --> B["write a throwaway .lvproj<br/>(with the parent class, if any)"]
+    B --> C["lvai_open_project"]
+    C --> D["compose a carrier VI:<br/>one control per field"]
+    D --> E["lvai_create_class<br/>NI Add Class + Add Member Data"]
+    E --> F["close the throwaway project"]
+    F --> G["add the class to YOUR .lvproj<br/>(text edit, LabVIEW not involved)"]
+    G --> H["verify from the .lvclass file:<br/>fields, parents, interface flag"]
+```
+
+`describe_class` reads a `.lvclass` without LabVIEW. The private data control is stored in
+the class file as `NI.LVClass.FlattenedPrivateDataCTL`, a 6-bit text encoding. It is decoded,
+the `.ctl` is extracted with pylabview, and the field names and types are read from its type
+table (VCTP, the cluster labelled *Cluster of class private data*).
+
+Measured on LabVIEW 2026 Community for Linux:
+
+* an interface, a class with three fields implementing it, and a child class, all listed in
+  one project: 40 s;
+* six accessors: 31 s;
+* a loop VI run for 1 s: 49 iterations read, then aborted;
+* a regenerated NI example keeps a byte-identical icon.
 
 ---
 
@@ -273,16 +332,16 @@ Ask Claude in your own words:
 
 ## 9. Limitations
 
-* **Editing means regenerating.** The diagram layout and the icon are lost. A
+* **Editing means regenerating.** The icon is kept (`keep_icon`) and LabVIEW can tidy the new
+  diagram (`tidy_diagram`), but a hand-made layout and decorations are lost. A
   `.bak-<date>` backup is always written. Use git.
 * There is no support yet for:
-  * LVOOP classes;
-  * `.lvlib`;
+  * `.lvlib` libraries;
   * DQMH;
+  * class member VIs with class-typed terminals (methods, overrides);
   * test frameworks, other than Unit Test Framework through `run_unit_tests`;
-  * icons;
   * Word docs.
 
-  These can be added as new helper VIs in `build_helpers.py`, following the same pattern.
+  Zühlke's helpers for these exist; each is one more entry in `GENERIC` plus its tool.
 * VI Server with `+*` access exposes LabVIEW to the network. Restrict it to localhost
   (see §5).
