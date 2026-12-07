@@ -127,7 +127,8 @@ def create(lv_root: str, key: str, dest_folder: str, project_name: str) -> dict:
     src_proj = os.path.join(src_dir, proj)
     dst_dir = os.path.join(dest_folder, project_name)
     dst_proj = os.path.join(dst_dir, project_name + ".lvproj")
-    shutil.copytree(src_dir, dst_dir, ignore=shutil.ignore_patterns(proj))
+    shutil.copytree(src_dir, dst_dir,
+                    ignore=shutil.ignore_patterns(proj, "*.aliases", "*.lvlps"))
     with open(src_proj, encoding="utf-8-sig", newline="") as f:
         text = f.read()
     new, changed = rewrite_project(text, src_proj, dst_proj, lv_root)
