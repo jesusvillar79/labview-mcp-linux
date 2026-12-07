@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lvenv  # noqa: E402
 import lvclass  # noqa: E402
 import lvdqmh  # noqa: E402
+import lvworkers  # noqa: E402
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
 HERE = lvenv.HERE
@@ -75,6 +76,12 @@ DQMH 7 (Delacor's scripting, needs DQMH installed): create_dqmh_module -> add_dq
  place_dqmh_handler (dry_run first) -> check Main.vi with check_vi and run the module from a
  caller VI. describe_dqmh_module reads a module without LabVIEW. Report completionNeeded to
  the user: a Broadcast with arguments and every remove leave work Delacor does not finish.
+Workers 5 (Scarfe Controls, VIPM): its own Create Example Projects dialog fails on Linux
+ (error 7, Windows paths). Use list_workers_examples, then create_workers_example
+ (example, dest_folder, project_name): it copies the example, fixes its links and checks
+ every launcher VI. Nothing installed by Workers is modified. patch_workers_linux (dry run
+ by default; apply=True makes a dated backup first) fixes the Workers tool VIs that are not
+ password protected; report its 'protected' list to the user.
 LabVIEW runs headless on VI Server port 3363 (localhost); if the user's GUI LabVIEW is open,
 the tools use that instance instead.
 """
@@ -2455,6 +2462,146 @@ def describe_dqmh_module(project_path: str, module_name: str) -> dict:
             "description": info.get("description"),
             "mainVi": os.path.join(os.path.dirname(lib), "Main.vi"),
             "tester": lvdqmh.tester_path(lib), "requests": requests, "broadcasts": broadcasts}
+
+
+def _workers_missing():
+    if not lvenv.LV_ROOT:
+        return "LabVIEW no está instalado"
+    if not lvworkers.workers_installed(lvenv.LV_ROOT):
+        return ("Workers no está instalado: instala sc_workers_framework_core (y "
+                "sc_workers_development_tools) con VIPM")
+    return None
+
+
+@mcp.tool()
+def list_workers_examples() -> dict:
+    """Lista los proyectos de ejemplo de Workers 5 (Scarfe Controls) que
+    create_workers_example sabe crear y si están instalados. Sin LabVIEW."""
+    miss = _workers_missing()
+    if miss and not lvenv.LV_ROOT:
+        return {"ok": False, "error": miss}
+    return {"ok": miss is None, "workersInstalled": miss is None,
+            "examples": lvworkers.catalog(lvenv.LV_ROOT), **({"error": miss} if miss else {})}
+
+
+@mcp.tool()
+def create_workers_example(example: str, dest_folder: str, project_name: str = "",
+                           verify: bool = True) -> dict:
+    """Crea un proyecto de ejemplo de Workers 5 en Linux, lo mismo que el diálogo
+    'Create Example Projects' de Workers (que en Linux falla con error 7 porque arma
+    rutas con \\). Copia el ejemplo a dest_folder/project_name/project_name.lvproj y
+    reescribe los enlaces del proyecto que salen de la carpeta (../../../../../vi.lib/...)
+    a /<vilib>/... No modifica nada instalado por Workers.
+    example: fundamentals | continuous-measurement | hal-dmm | message-pump |
+    tcp-server-client (o el título que muestra Workers). project_name vacío = el
+    título del ejemplo. verify=True abre cada VI de Launchers/ en LabVIEW y dice si
+    es ejecutable."""
+    miss = _workers_missing()
+    if miss:
+        return {"ok": False, "error": miss}
+    key = lvworkers.resolve_key(example)
+    if not key:
+        return {"ok": False, "error": "ejemplo desconocido: %r" % example,
+                "examples": sorted(lvworkers.EXAMPLES)}
+    folder, proj, title = lvworkers.EXAMPLES[key]
+    if not os.path.isfile(os.path.join(lvenv.LV_ROOT, folder, proj)):
+        return {"ok": False, "error": "el ejemplo %s no está instalado (%s)"
+                % (key, os.path.join(lvenv.LV_ROOT, folder))}
+    name = project_name or title
+    bad = lvworkers.name_problem(name)
+    if bad:
+        return {"ok": False, "error": bad}
+    dest = _abs(dest_folder)
+    if not os.path.isdir(dest):
+        return {"ok": False, "error": "la carpeta base no existe: %s" % dest}
+    if os.path.exists(os.path.join(dest, name)):
+        return {"ok": False, "error": "ya existe %s: elige otro nombre"
+                % os.path.join(dest, name)}
+    t0 = time.time()
+    res = lvworkers.create(lvenv.LV_ROOT, key, dest, name)
+    res["ok"] = True
+    if verify:
+        checks = {}
+        for vi in res["launchers"]:
+            st = _exec_state(vi)
+            checks[os.path.basename(vi)] = st.get("execState", st)
+            if not str(checks[os.path.basename(vi)]).startswith("idle"):
+                res["ok"] = False
+                res.setdefault("broken", {})[os.path.basename(vi)] = st
+        res["launcherState"] = checks
+    res["seconds"] = round(time.time() - t0, 1)
+    res["next"] = ("Abre %s en LabVIEW y ejecuta un VI de Launchers/." % res["project"])
+    return res
+
+
+@mcp.tool()
+def patch_workers_linux(apply: bool = False, backup_dir: str = "") -> dict:
+    """Arregla en Linux las herramientas de Workers 5 que arman rutas con texto al estilo
+    Windows ("vi.lib\\addons\\_Workers\\..."): en Linux Build Path toma ese texto como UN
+    nombre y la herramienta falla (error 7). Cambia \\ por / SOLO en las constantes de texto
+    que son rutas, por scripting y sin recomponer el VI. No toca formatos (\\n), separadores
+    de ID ni rutas C:\\ del autor.
+    La mayoría de esos VIs están protegidos con contraseña por su autor (error 1040): se
+    listan en 'protected' y no se tocan; esas herramientas (Create Example Projects, Create
+    New Worker, Error Log) seguirán fallando; para los ejemplos usa create_workers_example.
+    apply=False (por defecto) solo informa. apply=True guarda antes un respaldo fechado
+    (.tgz de las carpetas de Workers) en backup_dir (por defecto ~/Documents/LabVIEW)."""
+    miss = _workers_missing()
+    if miss:
+        return {"ok": False, "error": miss}
+    root = lvenv.LV_ROOT
+    plan, protected, clean, missing, failed = [], [], [], [], []
+    for rel in lvworkers.AFFECTED:
+        p = os.path.join(root, rel)
+        if not os.path.isfile(p):
+            missing.append(rel)
+            continue
+        rc, so, se = _export(p, use_cache=True)
+        if rc != 0:
+            failed.append({"vi": rel, "error": (se or so)[-300:]})
+            continue
+        consts = lvworkers.path_constants(so)
+        if not consts:
+            clean.append(rel)
+            continue
+        plan.append((rel, p, consts))
+    res = {"apply": apply}
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    if apply and plan:
+        dest = _abs(backup_dir) if backup_dir else os.path.expanduser("~/Documents/LabVIEW")
+        os.makedirs(dest, exist_ok=True)
+        res["backup"] = lvworkers.backup(root, dest, stamp)
+    changed = []
+    for rel, p, consts in plan:
+        new = [lvworkers.linux_path(v) for v in consts]
+        out, txt = _call("lvworkers_replace_string_constants", {
+            "VI Path": p, "Old Values": consts, "New Values": new, "Apply?": apply})
+        if out is None:
+            failed.append({"vi": rel, "cli": txt[-500:]})
+            continue
+        err = out.get("error out") or {}
+        if err.get("code") == 1040:
+            protected.append(rel)
+            continue
+        if err.get("status"):
+            failed.append({"vi": rel, "error": err})
+            continue
+        item = {"vi": rel, "changes": dict(zip(consts, new)),
+                "matched": out.get("Matched Values") or []}
+        if apply:
+            item["saved"] = bool(out.get("Saved?"))
+            st = _exec_state(p)
+            item["execState"] = st.get("execState", st)
+            if not str(item["execState"]).startswith("idle"):
+                failed.append({"vi": rel, "error": st})
+        changed.append(item)
+    res.update({"ok": not failed, ("patched" if apply else "wouldPatch"): changed,
+                "protected": protected, "alreadyLinux": clean, "missing": missing,
+                "failed": failed,
+                "note": ("Los VIs en 'protected' tienen contraseña de su autor y no se tocan: "
+                         "Create Example Projects, Create New Worker y el Error Log siguen "
+                         "fallando en Linux. Para los ejemplos usa create_workers_example.")})
+    return res
 
 
 @mcp.tool()

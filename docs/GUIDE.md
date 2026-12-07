@@ -162,8 +162,8 @@ This produces two helpers:
 
 * It uses the `mcp` SDK 2.3. In version 2, `FastMCP` became
   `from mcp.server.mcpserver import MCPServer`.
-* It has 47 tools (19 at first, 8 more in phase 1, §4.6, 12 in phase 2, §4.7, 1 in
-  phase 3, §4.8, and 7 in phase 4, §4.9):
+* It has 50 tools (19 at first, 8 more in phase 1, §4.6, 12 in phase 2, §4.7, 1 in
+  phase 3, §4.8, 7 in phase 4, §4.9, and 3 in phase 5, §4.10):
   * **text tools** (AIXML, lint, skeletons, reference) work without LabVIEW;
   * **execution tools** (`generate_vi`, `check_vi`, `run_vi`, `mass_compile`) use
     LabVIEW;
@@ -208,6 +208,7 @@ This produces two helpers:
 | `lvai_dqmh_place_handler` | `place_dqmh_handler` |
 | `lvai_dqmh_remove_event`, `lvai_dqmh_rename_event`, `lvai_dqmh_remove_do_something` | `remove_dqmh_event`, `rename_dqmh_event`, `remove_dqmh_do_something` |
 | reading a module (several `lvai_dqmh_*` answers) | `describe_dqmh_module` (no LabVIEW) |
+| (no Workers tools) | `list_workers_examples`, `create_workers_example`, `patch_workers_linux` (§4.10) |
 | DQMH module data, unit tests, templates, convert and duplicate events, module rename; VI Tester; class methods (and tests that need them) | **not yet available** |
 
 
@@ -493,6 +494,77 @@ Delacor's catalogue), removing an event that does not exist, renaming onto an ex
 with LabVIEW: a frame that does not exist (the answer lists the frames), a frame that already has
 a subVI, and a handler whose input `Speed` is not an argument of the message (`Count`).
 
+### 4.10 Phase 5: Workers on Linux
+
+Workers 5 is Scarfe Controls' actor framework (installed through VIPM). Zühlke's plugin has no
+Workers tools. On Linux the framework installs (core and development tools declare
+`Windows NT,Linux`; the *Workers SDK* meta-package and the *Debug Server* are Windows-only), but
+its tools fail: *Tools > Workers > Create Example Projects* stops with **error 7 at
+`Project:Open`**.
+
+The cause is one pattern repeated across the tool VIs: a **string** constant with a Windows
+relative path, such as `ProjectTemplates\Source\Workers\` or `vi.lib\addons\_Workers\Workers.ini`,
+wired to *Build Path*. On Windows Build Path splits it at `\`. On Linux the separator is `/`, so
+the whole text becomes **one** file name with backslashes in it, and the file is not found.
+
+```mermaid
+flowchart LR
+    A["string constant<br/>'Fundamentals Sample Project\Fundamentals Sample Project.lvproj'"] --> B["Build Path"]
+    B -- Windows --> C["...\Workers\Fundamentals Sample Project\....lvproj"]
+    B -- Linux --> D[".../Workers/'Fundamentals Sample Project\Fun....lvproj'<br/>one name: error 7"]
+```
+
+How much is affected, from an export of all 1,416 VIs Workers installs (`vi_to_aixml`, no
+LabVIEW): 81 string constants with a backslash in 54 VIs. Classified by what each one is wired
+to:
+
+| Kind | Count | Action |
+|---|---|---|
+| Relative path into Build Path, through a tunnel or Select, or into a path format (`%s\\%s.ctl`) or pattern (`vi.lib\\addons\\_Workers`) | 74 in 45 VIs | change `\` to `/` |
+| Format codes (`%d\n`), the single `\` Workers uses as a WID separator | 7 | untouched |
+| Absolute `C:\SC\...` paths of the author's PC, the Debug Server `.exe` | (path constants) | untouched |
+
+Of those 45 VIs, **33 are password protected** by their author: VI Scripting answers error
+1040 when it reads their block diagram. They include `Create new Example Project.vi`, *Create
+New Worker*, *Create Launcher*, every VI that reads or writes `Workers.ini`, and
+`Dynamically Call Error Log.vi` in the run-time library. They are not touched: removing an
+author's protection is not this project's job. So this phase does two things:
+
+* `create_workers_example` does in Python what the dialog does. The example projects
+  themselves are fine on Linux: their `.lvproj` links are relative and use `/`, and every link
+  that leaves the example folder goes up to the LabVIEW folder
+  (`../../../../../vi.lib/addons/_Workers/Library/Workers.lvlib`). The tool copies the folder
+  (`<base>/<name>/<name>.lvproj`, like the dialog), rewrites those links as `/<vilib>/...` so the
+  copy opens from any folder, and checks every VI in `Launchers/`.
+* `patch_workers_linux` fixes the 12 tool VIs that are not protected, in place. A new helper
+  (`helpers-src/lvworkers_replace_string_constants.xml`) opens the VI, walks its diagram with
+  *Traverse for GObjects* (class `Constant`), reads each constant's value as a string and
+  writes the new value only where it matches; the VI is saved only if something changed. The
+  VI is **never recomposed**, so its diagram, icon and protection stay as they were. Dry run by
+  default; with `apply=True` it first writes a dated `.tgz` of the four Workers folders.
+
+Measured on LabVIEW 2026 Community for Linux, Workers 5.0 (core 5.0.0.14, development tools
+5.0.0.9):
+
+| Step | Result | Time |
+|---|---|---|
+| `create_workers_example` Workers Fundamentals | 48 files, 2 links rewritten, `Launcher - Worker A.vi` runnable | 5.0 s |
+| Continuous Measurement and Logging | 79 files, `Launcher - UI.vi` runnable | 5.5 s |
+| DMM HAL Demo Project | 37 files, 2 launchers runnable | 9.5 s |
+| Message Pump (Worker User Library) | 27 files, 1 launcher runnable | 4.8 s |
+| TCP Server and Client (Worker User Library) | 130 files, 5 launchers runnable | 25.6 s |
+| `run_vi_for` 8 s on `Launcher - Worker A.vi` | runs, no error; headless LabVIEW closed afterwards (the workers keep running) | 8 s |
+| `patch_workers_linux` dry run | 12 to patch, 33 protected, 0 failed | 127 s (after the patch: 0 to patch, 12 already fixed) |
+| `patch_workers_linux apply=True` | 12 VIs saved, all runnable, no backslash path left; the tool itself re-patched one VI restored from the backup | backup 25 MB |
+| `Workers Paths.vi` after the patch | `.../vi.lib/addons/_Workers/Templates` and `.../Library`, real folders | `run_vi`, a few seconds |
+| Build Path on Linux with `../../../../../ProjectTemplates/...` from `Open Example Project.vi` | goes up to the LabVIEW folder, as on Windows | `run_vi` |
+| Clean install: `setup.sh` in a fresh copy, then `create_workers_example` Fundamentals and the new helper on a protected VI | 28 helpers built (one more than phase 4); 48 files, launcher runnable; the helper answers 1040 | setup 3 min 27 s, example 5.6 s |
+
+Negative controls: an example name that does not exist (the answer lists the five), a project
+folder that already exists, a name with `/`, a base folder that does not exist; the format codes
+`%d\n`, `\n\n` and the WID separator `\` are left as they are. No example calls `Add Error
+Log`, so the protected `Dynamically Call Error Log.vi` does not affect them.
+
 ---
 
 ## 5. LabVIEW Community Edition
@@ -526,6 +598,8 @@ Linux**, version 26.3.1, package `ni-labview-2026-community`. In that package,
 * Claude Code.
 * Optional: DQMH 7.x through VIPM, installed **before** `setup.sh` (or run it again after),
   for the DQMH tools.
+* Optional: Workers 5 through VIPM (*Workers Framework Core* and *Workers Development
+  Tools*; the SDK meta-package and the Debug Server are Windows-only), for the Workers tools.
 
 ```bash
 git clone https://github.com/jesusvillar79/labview-mcp-linux.git ~/labview-mcp-linux
@@ -556,6 +630,9 @@ Ask Claude in your own words:
   and a request and wait for reply Get Speed that returns the speed."* This uses
   `create_dqmh_module`, `add_dqmh_events`, `generate_vi` for the two handlers,
   `place_dqmh_handler`, and `check_vi` on Main.vi.
+* *"Create the Workers Fundamentals example in `~/Documents/LabVIEW`."* This uses
+  `create_workers_example`. *"Fix the Workers tools for Linux."* This uses
+  `patch_workers_linux`, first as a dry run.
 
 `run_vi` input format:
 
@@ -585,6 +662,8 @@ Ask Claude in your own words:
 | DQMH tool: "el módulo tiene cambios sin guardar" | A VI of the module has unsaved changes (often in your windowed LabVIEW). Save or revert it, then repeat |
 | `place_dqmh_handler`: "los nombres del handler no casan" | `problems` lists each handler input that is not an argument and each reply field with no output of that name. Rename the handler's controls and indicators |
 | Main.vi or the tester broken after `add_dqmh_events` or `remove_dqmh_event` | Read `completionNeeded`: a handler still to place, a broadcast still to fire, or Delacor's leftovers to delete (§4.9) |
+| Workers *Create Example Projects*: error 7 at `Project:Open` | Workers builds the path from text with `\`, and that VI is password protected. Use `create_workers_example` (§4.10) |
+| `patch_workers_linux`: VIs under `protected` | Error 1040: the author protected them with a password. They are left as they are; tell Scarfe Controls |
 | A test method or class shows "Refers to a broken LabVIEW class" | A member VI was recomposed outside `add_lunit_test_methods`. Run `add_lunit_test_methods` again for that method |
 
 ## 9. Limitations
@@ -596,6 +675,10 @@ Ask Claude in your own words:
   rename, and the tools report it as `completionNeeded`. Module data fields, unit tests,
   templates, converting or duplicating events, helper loops, the RT tester and renaming or
   duplicating a module are not ported yet.
+* Workers (§4.10): 33 of the 45 tool VIs that build Windows paths are password protected and
+  are not patched, so *Create Example Projects*, *Create New Worker*, *Create Launcher*, the
+  `Workers.ini` settings and the Error Log still fail on Linux. The examples work through
+  `create_workers_example`.
 * There is no support yet for:
   * class member VIs with class-typed terminals (methods, overrides), and therefore LUnit or
     Caraya tests of class accessors (Zühlke's placeholder + swap route);

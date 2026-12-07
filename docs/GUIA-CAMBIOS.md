@@ -140,7 +140,7 @@ Con eso se obtienen:
 
 * SDK `mcp` 2.3. En la versión 2 `FastMCP` pasó a llamarse
   `from mcp.server.mcpserver import MCPServer`.
-* Tiene 47 herramientas (19 al principio, 8 más en la fase 1, §4.6, 12 en la fase 2, §4.7, 1 en la fase 3, §4.8, y 7 en la fase 4, §4.9), que se agrupan así:
+* Tiene 50 herramientas (19 al principio, 8 más en la fase 1, §4.6, 12 en la fase 2, §4.7, 1 en la fase 3, §4.8, 7 en la fase 4, §4.9, y 3 en la fase 5, §4.10), que se agrupan así:
   * Las de texto (AIXML, *lint*, plantillas y referencia) funcionan sin LabVIEW.
   * Las de ejecución (`generate_vi`, `check_vi`, `run_vi` y `mass_compile`) usan LabVIEW.
   * También hay herramientas de búsqueda: ejemplos, `vi.lib` y una caché de ejemplos
@@ -181,6 +181,7 @@ Con eso se obtienen:
 | `lvai_dqmh_place_handler` | `place_dqmh_handler` |
 | `lvai_dqmh_remove_event`, `lvai_dqmh_rename_event`, `lvai_dqmh_remove_do_something` | `remove_dqmh_event`, `rename_dqmh_event`, `remove_dqmh_do_something` |
 | leer un módulo (varias respuestas `lvai_dqmh_*`) | `describe_dqmh_module` (sin LabVIEW) |
+| (no tiene herramientas de Workers) | `list_workers_examples`, `create_workers_example`, `patch_workers_linux` (§4.10) |
 | Datos del módulo DQMH, pruebas unitarias, plantillas, convertir y duplicar eventos, renombrar módulos; VI Tester; métodos de clase (y las pruebas que los necesitan) | **No disponible todavía** |
 
 
@@ -472,6 +473,79 @@ quitar un evento que no existe, renombrar con un nombre ya usado; y con LabVIEW:
 existe (la respuesta lista los frames), un frame que ya tiene un subVI y un handler cuya entrada
 `Speed` no es un argumento del mensaje (`Count`).
 
+### 4.10 Fase 5: Workers en Linux
+
+Workers 5 es el framework de actores de Scarfe Controls (se instala con VIPM). El plugin de
+Zühlke no tiene herramientas de Workers. En Linux el framework se instala (el núcleo y las
+herramientas de desarrollo declaran `Windows NT,Linux`; el metapaquete *Workers SDK* y el *Debug
+Server* son solo para Windows), pero sus herramientas fallan: *Tools > Workers > Create Example
+Projects* se para con el **error 7 en `Project:Open`**.
+
+La causa es un mismo patrón repetido en los VIs de herramientas: una constante de **texto** con
+una ruta relativa de Windows, como `ProjectTemplates\Source\Workers\` o
+`vi.lib\addons\_Workers\Workers.ini`, conectada a *Build Path*. En Windows, Build Path la parte
+por `\`. En Linux el separador es `/`, así que todo el texto se vuelve **un solo** nombre de
+archivo con barras invertidas dentro, y el archivo no se encuentra.
+
+```mermaid
+flowchart LR
+    A["constante de texto<br/>'Fundamentals Sample Project\Fundamentals Sample Project.lvproj'"] --> B["Build Path"]
+    B -- Windows --> C["...\Workers\Fundamentals Sample Project\....lvproj"]
+    B -- Linux --> D[".../Workers/'Fundamentals Sample Project\Fun....lvproj'<br/>un solo nombre: error 7"]
+```
+
+Cuánto afecta, exportando los 1 416 VIs que instala Workers (`vi_to_aixml`, sin LabVIEW): 81
+constantes de texto con barra invertida en 54 VIs. Clasificadas según a qué van conectadas:
+
+| Tipo | Cantidad | Acción |
+|---|---|---|
+| Ruta relativa a Build Path, por un túnel o un Select, o en un formato de ruta (`%s\\%s.ctl`) o un patrón (`vi.lib\\addons\\_Workers`) | 74 en 45 VIs | cambiar `\` por `/` |
+| Códigos de formato (`%d\n`), la `\` sola que Workers usa como separador de WID | 7 | no se tocan |
+| Rutas absolutas `C:\SC\...` del PC del autor, el `.exe` del Debug Server | (constantes de ruta) | no se tocan |
+
+De esos 45 VIs, **33 tienen contraseña** de su autor: VI Scripting responde el error 1040 al
+leer su diagrama. Entre ellos están `Create new Example Project.vi`, *Create New Worker*, *Create
+Launcher*, todos los que leen o escriben `Workers.ini` y `Dynamically Call Error Log.vi`, de la
+librería de ejecución. No se tocan: quitar la protección de un autor no le corresponde a este
+proyecto. Así que esta fase hace dos cosas:
+
+* `create_workers_example` hace en Python lo que hace el diálogo. Los proyectos de ejemplo en
+  sí están bien en Linux: los enlaces de su `.lvproj` son relativos y usan `/`, y todos los que
+  salen de la carpeta del ejemplo suben a la carpeta de LabVIEW
+  (`../../../../../vi.lib/addons/_Workers/Library/Workers.lvlib`). La herramienta copia la
+  carpeta (`<base>/<nombre>/<nombre>.lvproj`, como el diálogo), reescribe esos enlaces como
+  `/<vilib>/...` para que la copia abra desde cualquier carpeta y comprueba cada VI de
+  `Launchers/`.
+* `patch_workers_linux` arregla en el sitio los 12 VIs de herramientas que no tienen
+  contraseña. Un auxiliar nuevo (`helpers-src/lvworkers_replace_string_constants.xml`) abre el
+  VI, recorre su diagrama con *Traverse for GObjects* (clase `Constant`), lee el valor de cada
+  constante como texto y escribe el valor nuevo solo donde coincide; el VI se guarda solo si
+  cambió algo. El VI **nunca se recompone**: su diagrama, su icono y su protección quedan como
+  estaban. Por defecto solo informa; con `apply=True` guarda antes un `.tgz` fechado de las
+  cuatro carpetas de Workers.
+
+Medido con LabVIEW 2026 Community para Linux, Workers 5.0 (núcleo 5.0.0.14, herramientas de
+desarrollo 5.0.0.9):
+
+| Paso | Resultado | Tiempo |
+|---|---|---|
+| `create_workers_example` Workers Fundamentals | 48 archivos, 2 enlaces reescritos, `Launcher - Worker A.vi` ejecutable | 5,0 s |
+| Continuous Measurement and Logging | 79 archivos, `Launcher - UI.vi` ejecutable | 5,5 s |
+| DMM HAL Demo Project | 37 archivos, 2 launchers ejecutables | 9,5 s |
+| Message Pump (Worker User Library) | 27 archivos, 1 launcher ejecutable | 4,8 s |
+| TCP Server and Client (Worker User Library) | 130 archivos, 5 launchers ejecutables | 25,6 s |
+| `run_vi_for` 8 s sobre `Launcher - Worker A.vi` | corre, sin error; después se cierra el LabVIEW sin ventana (los workers siguen corriendo) | 8 s |
+| `patch_workers_linux` en seco | 12 por arreglar, 33 protegidos, 0 fallos | 127 s (después del arreglo: 0 por arreglar, 12 ya arreglados) |
+| `patch_workers_linux apply=True` | 12 VIs guardados, todos ejecutables, ninguna ruta con barra invertida; la herramienta volvió a arreglar un VI restaurado del respaldo | respaldo de 25 MB |
+| `Workers Paths.vi` después del arreglo | `.../vi.lib/addons/_Workers/Templates` y `.../Library`, carpetas reales | `run_vi`, unos segundos |
+| Build Path en Linux con `../../../../../ProjectTemplates/...` desde `Open Example Project.vi` | sube hasta la carpeta de LabVIEW, igual que en Windows | `run_vi` |
+| Instalación limpia: `setup.sh` en una copia nueva, luego `create_workers_example` Fundamentals y el auxiliar nuevo sobre un VI protegido | 28 auxiliares construidos (uno más que en la fase 4); 48 archivos, launcher ejecutable; el auxiliar responde 1040 | setup 3 min 27 s, ejemplo 5,6 s |
+
+Controles negativos: un ejemplo que no existe (la respuesta lista los cinco), una carpeta de
+proyecto que ya existe, un nombre con `/`, una carpeta base que no existe; los códigos de formato
+`%d\n`, `\n\n` y el separador de WID `\` se dejan como están. Ningún ejemplo llama a `Add Error
+Log`, así que el `Dynamically Call Error Log.vi` protegido no les afecta.
+
 ---
 
 ## 5. LabVIEW Community Edition
@@ -504,6 +578,8 @@ Linux**, versión 26.3.1, paquete `ni-labview-2026-community`. En ese paquete
 * Claude Code.
 * Opcional: DQMH 7.x con VIPM, instalado **antes** de `setup.sh` (o vuelve a ejecutarlo
   después), para las herramientas DQMH.
+* Opcional: Workers 5 con VIPM (*Workers Framework Core* y *Workers Development Tools*; el
+  metapaquete SDK y el Debug Server son solo para Windows), para las herramientas de Workers.
 
 ```bash
 git clone https://github.com/jesusvillar79/labview-mcp-linux.git ~/labview-mcp-linux
@@ -535,6 +611,9 @@ Pídeselo a Claude con tus palabras:
   y una petición con respuesta Get Speed que devuelva la velocidad». Usa
   `create_dqmh_module`, `add_dqmh_events`, `generate_vi` para los dos handlers,
   `place_dqmh_handler` y `check_vi` de Main.vi.
+* «Crea el ejemplo Workers Fundamentals en `~/Documents/LabVIEW`». Usa
+  `create_workers_example`. «Arregla las herramientas de Workers para Linux». Usa
+  `patch_workers_linux`, primero en seco.
 
 Formato de las entradas de `run_vi`:
 * Escalares, booleanos, paths y enums: como texto.
@@ -563,6 +642,8 @@ Formato de las entradas de `run_vi`:
 | Herramienta DQMH: "el módulo tiene cambios sin guardar" | Un VI del módulo tiene cambios sin guardar (a menudo en tu LabVIEW con ventana). Guárdalo o descártalo y repite |
 | `place_dqmh_handler`: "los nombres del handler no casan" | `problems` lista cada entrada del handler que no es un argumento y cada campo de respuesta sin una salida con ese nombre. Cambia los nombres de los controles e indicadores del handler |
 | Main.vi o el tester rotos tras `add_dqmh_events` o `remove_dqmh_event` | Lee `completionNeeded`: falta poner un handler, falta emitir un broadcast o hay que borrar restos de Delacor (§4.9) |
+| Workers *Create Example Projects*: error 7 en `Project:Open` | Workers arma la ruta con texto y `\`, y ese VI tiene contraseña. Usa `create_workers_example` (§4.10) |
+| `patch_workers_linux`: VIs en `protected` | Error 1040: su autor los protegió con contraseña. Se dejan como están; avisa a Scarfe Controls |
 | Un método de prueba o la clase dicen "Refers to a broken LabVIEW class" | Se recompuso un VI miembro fuera de `add_lunit_test_methods`. Vuelve a ejecutar `add_lunit_test_methods` para ese método |
 
 ## 9. Limitaciones
@@ -574,6 +655,10 @@ Formato de las entradas de `run_vi`:
   al renombrar, y las herramientas lo informan como `completionNeeded`. Aún no están portados los
   campos de datos del módulo, las pruebas unitarias, las plantillas, convertir o duplicar
   eventos, los helper loops, el tester RT ni renombrar o duplicar un módulo.
+* Workers (§4.10): 33 de los 45 VIs de herramientas que arman rutas de Windows tienen
+  contraseña y no se arreglan, así que *Create Example Projects*, *Create New Worker*, *Create
+  Launcher*, los ajustes de `Workers.ini` y el Error Log siguen fallando en Linux. Los ejemplos
+  funcionan con `create_workers_example`.
 * Todavía no hay soporte para:
   * VIs miembro con terminales de clase (métodos, overrides) y, por tanto, pruebas LUnit o
     Caraya de accessors de clases (la ruta de Zühlke con *placeholders* y *swap*);

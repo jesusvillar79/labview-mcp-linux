@@ -72,6 +72,8 @@ GENERIC = [
     "lvlu_run_tests",
     # documentación Word (propio, en helpers-src/): imprime VIs a HTML para sacar sus imágenes
     "lvmcp_print_docs",
+    # Workers (propio): cambia el valor de constantes de texto por scripting, sin recomponer
+    "lvworkers_replace_string_constants",
 ]
 
 ERR_TYPE = "cluster{bool.status,int32.code,string.source}"
