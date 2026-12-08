@@ -41,7 +41,7 @@ This repository adds only a **thin Linux bridge**:
 | DQMH: the wrappers around Delacor's scripting VIs (new module, events, tester wiring, placing a handler in a message frame), the rules for event types and the plan that wires a handler by name, and the measurements of what Delacor leaves unfinished | **Zühlke** |
 | The DQMH scripting itself (templates, Event Scripter) | **Delacor** (DQMH 7.x, installed by you through VIPM) |
 | The Workers 5 framework, its tools and its example projects | **Scarfe Controls** (installed by you through VIPM) |
-| MCP server for Linux, LabVIEWCLI bridge, generic adapter of the helpers to `RunVI` (now also moving controls out of structures), Python port of the orchestration (including the documentation agent, as one tool, and the DQMH tools), the Workers tools (examples and Linux path fix; Zühlke's plugin has none), PDF export through LibreOffice, install script | this repository |
+| MCP server for Linux, LabVIEWCLI bridge, generic adapter of the helpers to `RunVI` (now also moving controls out of structures), Python port of the orchestration (including the documentation agent, as one tool, and the DQMH tools), the Workers tools (examples, new worker from the template and Linux path fix; Zühlke's plugin has none), PDF export through LibreOffice, install script | this repository |
 
 The engine is **not redistributed** here. `setup.sh` downloads it from Zühlke's
 official release, pinned at v3.3.6. If Zühlke ships official Linux support, use theirs.

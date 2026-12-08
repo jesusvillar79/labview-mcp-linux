@@ -41,7 +41,7 @@ Este repositorio solo añade un **puente fino para Linux**:
 | DQMH: los envoltorios de los VIs de scripting de Delacor (módulo nuevo, eventos, cableado del tester, poner un handler en un frame de mensaje), las reglas de los tipos de evento, el plan que cablea un handler por nombre y las mediciones de lo que Delacor deja sin terminar | **Zühlke** |
 | El scripting de DQMH en sí (plantillas, Event Scripter) | **Delacor** (DQMH 7.x, lo instalas tú con VIPM) |
 | El framework Workers 5, sus herramientas y sus proyectos de ejemplo | **Scarfe Controls** (lo instalas tú con VIPM) |
-| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI` (ahora también saca controles de dentro de estructuras), paso de la orquestación a Python (incluido el agente de documentación, como una sola herramienta, y las herramientas DQMH), las herramientas de Workers (ejemplos y arreglo de rutas para Linux; el plugin de Zühlke no tiene), exportación a PDF con LibreOffice e instalador | este repositorio |
+| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI` (ahora también saca controles de dentro de estructuras), paso de la orquestación a Python (incluido el agente de documentación, como una sola herramienta, y las herramientas DQMH), las herramientas de Workers (ejemplos, worker nuevo desde la plantilla y arreglo de rutas para Linux; el plugin de Zühlke no tiene), exportación a PDF con LibreOffice e instalador | este repositorio |
 
 El motor **no se redistribuye aquí**. `setup.sh` lo descarga del release oficial de
 Zühlke, fijado en la versión v3.3.6. Si Zühlke publica soporte oficial para Linux, usa
