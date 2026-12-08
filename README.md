@@ -127,7 +127,7 @@ flowchart TD
     C --> A["create_accessors<br/>read / write VIs per field"]
     A --> D["describe_class<br/>reads the .lvclass without LabVIEW"]
     C -. "change interfaces later" .-> S["set_class_interfaces"]
-    G["generate_vi + run_vi_for<br/>VIs that never stop: run N ms,<br/>press buttons, read, abort"]
+    A -. "VIs that use the class" .-> G["generate_vi + run_vi_for<br/>VIs that never stop: run N ms,<br/>press buttons, read, abort"]
 ```
 
 How Claude organises libraries and tests them (phase 2):
@@ -187,7 +187,7 @@ flowchart TD
     Q -- "see or copy an example" --> L["list_workers_examples"] --> E["create_workers_example<br/>copy, fix links, check launchers"] --> R["open the .lvproj, run the entry VI"]
     Q -- "a new worker in my project" --> W["create_worker<br/>class from Workers' template,<br/>added to the .lvproj, started for 6 s"] --> M["open Main.vi, add your message cases"]
     Q -- "fix Workers' own tools" --> P["patch_workers_linux<br/>dry run first, dated backup"] --> X["12 VIs patched;<br/>33 password protected, untouched"]
-    N["Tools - Workers - Create Example Projects /<br/>Create New Worker: error 7 on Linux"]:::bad
+    Q -. "do not use" .-> N["Tools - Workers - Create Example Projects /<br/>Create New Worker: error 7 on Linux"]:::bad
     classDef bad fill:#fbe9e7,stroke:#b3261e,color:#5c0f0a
 ```
 

@@ -119,7 +119,7 @@ flowchart TD
     C --> A["create_accessors<br/>VIs de lectura / escritura por campo"]
     A --> D["describe_class<br/>lee el .lvclass sin LabVIEW"]
     C -. "cambiar interfaces después" .-> S["set_class_interfaces"]
-    G["generate_vi + run_vi_for<br/>VIs que no terminan: corre N ms,<br/>pulsa botones, lee y aborta"]
+    A -. "VIs que usan la clase" .-> G["generate_vi + run_vi_for<br/>VIs que no terminan: corre N ms,<br/>pulsa botones, lee y aborta"]
 ```
 
 Cómo organiza Claude librerías y las prueba (fase 2):
@@ -179,7 +179,7 @@ flowchart TD
     Q -- "ver o copiar un ejemplo" --> L["list_workers_examples"] --> E["create_workers_example<br/>copia, arregla enlaces, comprueba launchers"] --> R["abre el .lvproj y ejecuta el VI de entrada"]
     Q -- "un worker nuevo en mi proyecto" --> W["create_worker<br/>clase desde la plantilla de Workers,<br/>agregada al .lvproj, arrancada 6 s"] --> M["abre Main.vi y agrega tus casos de mensajes"]
     Q -- "arreglar las herramientas de Workers" --> P["patch_workers_linux<br/>primero en seco, respaldo fechado"] --> X["12 VIs parcheados;<br/>33 con contraseña, sin tocar"]
-    N["Tools - Workers - Create Example Projects /<br/>Create New Worker: error 7 en Linux"]:::bad
+    Q -. "no usar" .-> N["Tools - Workers - Create Example Projects /<br/>Create New Worker: error 7 en Linux"]:::bad
     classDef bad fill:#fbe9e7,stroke:#b3261e,color:#5c0f0a
 ```
 
