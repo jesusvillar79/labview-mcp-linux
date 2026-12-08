@@ -111,7 +111,41 @@ flowchart TD
     X -- "ejecutable" --> R["run_vi<br/>verifica el resultado"]
 ```
 
-Cómo construye Claude un módulo DQMH (el scripting de Delacor trabaja sobre **tu** proyecto,
+Cómo crea Claude clases LVOOP (fase 1):
+
+```mermaid
+flowchart TD
+    I["create_interface<br/>opcional"] --> C["create_class<br/>campos 'tipo.nombre=valor',<br/>clase padre, interfaces, proyecto"]
+    C --> A["create_accessors<br/>VIs de lectura / escritura por campo"]
+    A --> D["describe_class<br/>lee el .lvclass sin LabVIEW"]
+    C -. "cambiar interfaces después" .-> S["set_class_interfaces"]
+    A -. "VIs que usan la clase" .-> G["generate_vi + run_vi_for<br/>VIs que no terminan: corre N ms,<br/>pulsa botones, lee y aborta"]
+```
+
+Cómo organiza Claude librerías y las prueba (fase 2):
+
+```mermaid
+flowchart TD
+    L["create_library<br/>descripción, elementos, proyecto"] --> M["add_to_library / move_to_library_folder /<br/>remove_from_library, ámbito privado"]
+    M --> T{"¿Qué framework de pruebas?"}
+    T -- "LUnit" --> U1["create_lunit_test_class"] --> U2["lunit_method_template"] --> U3["un AIXML por método<br/>add_lunit_test_methods"] --> U4["run_lunit_tests"]
+    T -- "Caraya" --> K1["caraya_test_template"] --> K2["generate_vi"] --> K3["create_caraya_runner"] --> K4["run_caraya_tests<br/>veredicto = informe JUnit"]
+    U4 --> N["romper un caso a propósito:<br/>la prueba debe fallar"]
+    K4 --> N
+```
+
+Cómo escribe Claude documentación Word (fase 3, una sola herramienta):
+
+```mermaid
+flowchart TD
+    T["document_labview<br/>.lvlib, .lvclass, .lvproj o carpeta"] --> P["estructura, ámbito de acceso, clases;<br/>LabVIEW imprime iconos y paneles de conectores"]
+    P --> Q{"¿VIs sin descripción?"}
+    Q -- "sí: withoutDescription" --> W["Claude escribe 1-2 frases neutras por VI<br/>marcadas como derivadas"] --> T
+    Q -- "no" --> D["Word .docx: diagramas de estructura y UML,<br/>índice, una sección por VI público"]
+    D -. "pdf=true" .-> F["PDF con LibreOffice"]
+```
+
+Cómo construye Claude un módulo DQMH (fase 4; el scripting de Delacor trabaja sobre **tu** proyecto,
 que se abre como proyecto activo y se vuelve a cerrar en cada llamada):
 
 ```mermaid
@@ -136,6 +170,18 @@ el worker con la propia plantilla de Workers (`vi.lib/addons/_Workers/Templates/
 una copia de la clase plantilla con el nombre nuevo, la agrega a tu proyecto y la arranca 6 s
 para demostrar que su Main.vi corre. La plantilla instalada queda de solo lectura mientras
 LabVIEW trabaja y se compara byte a byte antes y después.
+
+Qué usar para Workers 5 en Linux (fase 5):
+
+```mermaid
+flowchart TD
+    Q{"¿Qué quieres hacer?"}
+    Q -- "ver o copiar un ejemplo" --> L["list_workers_examples"] --> E["create_workers_example<br/>copia, arregla enlaces, comprueba launchers"] --> R["abre el .lvproj y ejecuta el VI de entrada"]
+    Q -- "un worker nuevo en mi proyecto" --> W["create_worker<br/>clase desde la plantilla de Workers,<br/>agregada al .lvproj, arrancada 6 s"] --> M["abre Main.vi y agrega tus casos de mensajes"]
+    Q -- "arreglar las herramientas de Workers" --> P["patch_workers_linux<br/>primero en seco, respaldo fechado"] --> X["12 VIs parcheados;<br/>33 con contraseña, sin tocar"]
+    Q -. "no usar" .-> N["Tools - Workers - Create Example Projects /<br/>Create New Worker: error 7 en Linux"]:::bad
+    classDef bad fill:#fbe9e7,stroke:#b3261e,color:#5c0f0a
+```
 
 ## Instalación rápida
 

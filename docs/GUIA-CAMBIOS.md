@@ -581,6 +581,19 @@ tienen un solo `Main.vi` y esos dos typedefs, así que la herramienta conserva e
   que el Main.vi del worker está vivo). La prueba se omite si hay un LabVIEW con ventana abierto,
   porque el worker se quedaría corriendo en él.
 
+```mermaid
+flowchart TD
+    V["comprobaciones: Workers instalado, nombre válido,<br/>el proyecto existe, carpeta y clase nuevas"] --> S["copia la clase plantilla y sus miembros<br/>a una carpeta temporal fuera de vi.lib"]
+    S --> R["carpeta de la plantilla en solo lectura;<br/>se guardan sus bytes para comparar"]
+    R --> H["lvworkers_save_class_as.vi:<br/>la clase se guarda con el nombre nuevo,<br/>cada miembro cargado se guarda en la carpeta nueva"]
+    H --> U["URLs de los miembros reescritas como ../archivo,<br/>carpeta temporal borrada"]
+    U --> O{"¿cada archivo es<br/>de la clase nueva?"}
+    O -- "no" --> X["se borra la carpeta nueva, error:<br/>cierra LabVIEW sin guardar y repite"]
+    O -- "sí" --> P["clase agregada al .lvproj<br/>bajo My Computer"]
+    P --> C["check_vi de Main.vi"] --> T["prueba de ejecución: el launcher arranca el worker<br/>como Head Worker, ¿sigue corriendo a los 6 s?"]
+    T --> B["plantilla comparada byte a byte,<br/>se reescribe si algo cambió"]
+```
+
 | Paso | Resultado | Tiempo |
 |---|---|---|
 | `create_worker` *Sensor Temperatura* en una copia de Workers Fundamentals | clase y 3 miembros en `Workers/Sensor Temperatura/`, cada archivo a nombre de la clase nueva, el proyecto la lista, Main.vi ejecutable, plantilla sin cambios | 9,3 s |
