@@ -584,13 +584,21 @@ typedefs, so the tool keeps those and leaves `Main NR.vi` out. Measured while bu
   *VI Reference* from the class itself (wherever LabVIEW loaded it from), save the class to the
   new path (this renames it in memory), save each member that exists on disk into the new
   folder, and skip the embedded private data. Nothing is deleted.
+* That first pass only **copies** `Response Cases.ctl`, because it was loaded from `vi.lib`
+  (the helper's *Loaded Paths* output shows it), so `Initialization Data.ctl` still linked the
+  template's `Response Cases.ctl`. Found in v0.6.1 by opening a new worker's project in a GUI
+  LabVIEW: *Dependency loaded from new path*. Saving the members a second time in the same
+  call does not help (it tried to write the template file, stopped by the read-only guard
+  with error 8). The tool therefore runs the helper twice: the second time on the new class,
+  opened from its own folder (a fresh headless LabVIEW), saving every member in place.
 * The final class *Save* leaves the member URLs pointing at the staging copies; the tool
   rewrites them as `../<file>` (URLs in a `.lvclass` are relative to the class file) and adds
   the class to the `.lvproj` under *My Computer*, as Workers' examples list theirs.
 * Guards: the template folder and its files are read-only while LabVIEW works (with them
   read-only, the bad route above stops with error 8 instead of writing), its bytes are compared
   before and after and written back if anything changed, and the tool checks that every new
-  file names the new class as its owner.
+  file names the new class as its owner and that no new file still names the template folder
+  (`_Workers` + `Templates`) or the staging folder.
 * The run test uses two more helpers: `lvworkers_worker_launcher.vi` loads the class by path
   (*Get LV Class Default Value.vi*), casts it to `Worker.lvclass` and calls Workers' own
   *Worker Launcher Template.vi*; `lvworkers_try_worker.vi` runs that launcher without waiting,
@@ -604,7 +612,8 @@ flowchart TD
     S --> R["template folder read-only;<br/>bytes kept for comparison"]
     R --> H["lvworkers_save_class_as.vi:<br/>class saved under the new name,<br/>each loaded member saved to the new folder"]
     H --> U["member URLs rewritten as ../file,<br/>staging folder deleted"]
-    U --> O{"every file owned by<br/>the new class?"}
+    U --> H2["second pass: new class opened from its folder,<br/>every member saved in place"]
+    H2 --> O{"every file owned by the new class,<br/>no link to the template?"}
     O -- "no" --> X["new folder removed, error:<br/>close LabVIEW without saving, retry"]
     O -- "yes" --> P["class added to the .lvproj<br/>under My Computer"]
     P --> C["check_vi Main.vi"] --> T["run test: launcher starts the worker<br/>as Head Worker, still running after 6 s?"]
@@ -617,6 +626,10 @@ flowchart TD
 | Class loaded afresh: member paths from LabVIEW | all 3 from the new folder; no `Worker Template` VI in memory | `run_vi` |
 | New worker started as Head Worker through Workers' launcher template | launcher still running after 6 s, no error | 6 s |
 | `create_worker` *Sensor Presion* with the run test | `runTest.ok`, launcher state *Run top level* after 6 s, template unchanged | 18.6 s |
+| v0.6.2, project with a v0.6.1 worker opened in a GUI LabVIEW | *Dependency loaded from new path*; `Initialization Data.ctl` linked the template (the new check flags it) | — |
+| v0.6.2 `create_worker` *Sensor Presion*, headless, two passes | no link to the template, `runTest.ok`, template unchanged | 45 s |
+| that project opened in the GUI LabVIEW | no warning, project not modified, Main.vi runnable | — |
+| v0.6.2 `create_worker` *Sensor Flujo* through the GUI LabVIEW | no link to the template, Main.vi runnable, template unchanged | 14.4 s |
 
 Negative controls: a class path that does not exist (the launcher ends: *Idle*), a worker
 folder that already exists (also an existing worker such as `Worker A`), a name with `/`, a
