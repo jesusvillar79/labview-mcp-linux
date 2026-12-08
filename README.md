@@ -119,7 +119,41 @@ flowchart TD
     X -- "runnable" --> R["run_vi<br/>verify the result"]
 ```
 
-How Claude builds a DQMH module (Delacor's scripting runs on **your** project, opened as the
+How Claude builds LVOOP classes (phase 1):
+
+```mermaid
+flowchart TD
+    I["create_interface<br/>optional"] --> C["create_class<br/>fields 'type.name=default',<br/>parent class, interfaces, project"]
+    C --> A["create_accessors<br/>read / write VIs per field"]
+    A --> D["describe_class<br/>reads the .lvclass without LabVIEW"]
+    C -. "change interfaces later" .-> S["set_class_interfaces"]
+    G["generate_vi + run_vi_for<br/>VIs that never stop: run N ms,<br/>press buttons, read, abort"]
+```
+
+How Claude organises libraries and tests them (phase 2):
+
+```mermaid
+flowchart TD
+    L["create_library<br/>description, items, project"] --> M["add_to_library / move_to_library_folder /<br/>remove_from_library, scope private"]
+    M --> T{"Which test framework?"}
+    T -- "LUnit" --> U1["create_lunit_test_class"] --> U2["lunit_method_template"] --> U3["one AIXML per method<br/>add_lunit_test_methods"] --> U4["run_lunit_tests"]
+    T -- "Caraya" --> K1["caraya_test_template"] --> K2["generate_vi"] --> K3["create_caraya_runner"] --> K4["run_caraya_tests<br/>verdict = JUnit report"]
+    U4 --> N["break one case on purpose:<br/>the test must fail"]
+    K4 --> N
+```
+
+How Claude writes Word documentation (phase 3, one tool):
+
+```mermaid
+flowchart TD
+    T["document_labview<br/>.lvlib, .lvclass, .lvproj or folder"] --> P["structure, access scope, classes;<br/>LabVIEW prints icons and connector panes"]
+    P --> Q{"VIs without a description?"}
+    Q -- "yes: withoutDescription" --> W["Claude writes 1-2 neutral sentences per VI<br/>marked as derived"] --> T
+    Q -- "no" --> D["Word .docx: structure and UML diagrams,<br/>table of contents, one section per public VI"]
+    D -. "pdf=true" .-> F["PDF through LibreOffice"]
+```
+
+How Claude builds a DQMH module (phase 4; Delacor's scripting runs on **your** project, opened as the
 active project and closed again after each call):
 
 ```mermaid
@@ -144,6 +178,18 @@ Workers' own template (`vi.lib/addons/_Workers/Templates/Worker`): it saves a co
 template class under the new name, adds it to your project and starts it for 6 s to prove its
 Main.vi runs. The installed template is read-only while LabVIEW works and is compared byte by
 byte before and after.
+
+What to use for Workers 5 on Linux (phase 5):
+
+```mermaid
+flowchart TD
+    Q{"What do you want?"}
+    Q -- "see or copy an example" --> L["list_workers_examples"] --> E["create_workers_example<br/>copy, fix links, check launchers"] --> R["open the .lvproj, run the entry VI"]
+    Q -- "a new worker in my project" --> W["create_worker<br/>class from Workers' template,<br/>added to the .lvproj, started for 6 s"] --> M["open Main.vi, add your message cases"]
+    Q -- "fix Workers' own tools" --> P["patch_workers_linux<br/>dry run first, dated backup"] --> X["12 VIs patched;<br/>33 password protected, untouched"]
+    N["Tools - Workers - Create Example Projects /<br/>Create New Worker: error 7 on Linux"]:::bad
+    classDef bad fill:#fbe9e7,stroke:#b3261e,color:#5c0f0a
+```
 
 ## Quick start
 

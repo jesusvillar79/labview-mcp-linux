@@ -598,6 +598,19 @@ typedefs, so the tool keeps those and leaves `Main NR.vi` out. Measured while bu
   Main.vi is alive). The test is skipped when a GUI LabVIEW is open, because the worker would
   stay running in it.
 
+```mermaid
+flowchart TD
+    V["checks: Workers installed, valid name,<br/>project exists, folder and class are new"] --> S["copy the template class and members<br/>to a staging folder outside vi.lib"]
+    S --> R["template folder read-only;<br/>bytes kept for comparison"]
+    R --> H["lvworkers_save_class_as.vi:<br/>class saved under the new name,<br/>each loaded member saved to the new folder"]
+    H --> U["member URLs rewritten as ../file,<br/>staging folder deleted"]
+    U --> O{"every file owned by<br/>the new class?"}
+    O -- "no" --> X["new folder removed, error:<br/>close LabVIEW without saving, retry"]
+    O -- "yes" --> P["class added to the .lvproj<br/>under My Computer"]
+    P --> C["check_vi Main.vi"] --> T["run test: launcher starts the worker<br/>as Head Worker, still running after 6 s?"]
+    T --> B["template compared byte for byte,<br/>written back if anything changed"]
+```
+
 | Step | Result | Time |
 |---|---|---|
 | `create_worker` *Sensor Temperatura* in a copy of Workers Fundamentals | class and 3 members in `Workers/Sensor Temperatura/`, every file owned by the new class, project lists it, Main.vi runnable, template unchanged | 9.3 s |
