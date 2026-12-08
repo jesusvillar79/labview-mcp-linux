@@ -1,0 +1,11 @@
+<VI _name="lvworkers_worker_launcher.vi" description="Generic launcher used by create_worker to try a new worker: loads the worker class whose path is in Class Path, casts it to Workers.lvlib:Worker.lvclass and starts it as the Head Worker through Workers' own Worker Launcher Template.vi.">
+  <Control _name="Class Path" type="path" uid="4200" uid_parent="root" value="" outputs="value:4200.value"/>
+  <Control _name="Worker in" type="ref{UDClassInst}" uid="4201" uid_parent="root" value="" outputs="value:4201.value"/>
+  <Call target="Get LV Class Default Value.vi" inputs="class path:4200.value,error in (no error):,options:" outputs="object:4210.obj,error out:4210.err" uid="4210" uid_parent="root"/>
+  <Node _name="To More Specific Class" inputs="target class:4201.value,reference:4210.obj,error in:4210.err" outputs="specific class reference:4220.w,error out:4220.err" uid="4220" uid_parent="root"/>
+  <Constant _name="alias" type="string" uid="4202" uid_parent="root" value="Test Worker" outputs="value:4202.value"/>
+  <Call target="Worker Launcher Template.vi" inputs="error in:4220.err,Worker Alias:4202.value,Initialization Data:,Worker in:4220.w" outputs="error out:4230.err" uid="4230" uid_parent="root"/>
+  <Indicator _name="error out" type="cluster{bool.status,int32.code,string.source}" uid="4300" uid_parent="root" value="[false,0,]" inputs="value:4230.err"/>
+</VI>
+<?lvmcp pane="4815"?>
+<?lvmcp classes uid="4201" names="Workers.lvlib:Worker.lvclass"?>

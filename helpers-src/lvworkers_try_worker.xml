@@ -1,0 +1,34 @@
+<VI _name="lvworkers_try_worker.vi" description="Runtime test of a Workers worker class: opens the launcher VI at Launcher Path (lvworkers_worker_launcher.vi), writes Class Path into its Class Path control, runs it without waiting, waits Wait ms, reads its execution state through the run reference (2 = still running = the worker's Main.vi is alive) and aborts it. The worker it started keeps running in that LabVIEW instance until the instance is closed.">
+  <Control _name="Launcher Path" type="path" uid="4200" uid_parent="root" value="" conIdx="4" connection="required" outputs="value:4200.value"/>
+  <Control _name="Class Path" type="path" uid="4201" uid_parent="root" value="" conIdx="5" connection="required" outputs="value:4201.value"/>
+  <Control _name="Wait ms" type="int32" uid="4202" uid_parent="root" value="6000" conIdx="6" connection="recommended" outputs="value:4202.value"/>
+  <Control _name="error in" type="cluster{bool.status,int32.code,string.source}" uid="4203" uid_parent="root" value="[false,0,]" conIdx="8" connection="recommended" outputs="value:4203.value"/>
+  <Indicator _name="Launcher State" type="int32" uid="4204" uid_parent="root" value="0" conIdx="1" connection="recommended" inputs="value:4250.state"/>
+  <Indicator _name="error out" type="cluster{bool.status,int32.code,string.source}" uid="4205" uid_parent="root" value="[false,0,]" conIdx="0" connection="recommended" inputs="value:4270.err"/>
+
+  <Constant _name="false" type="bool" uid="4206" uid_parent="root" value="false" outputs="value:4206.value"/>
+  <Constant _name="control name" type="string" uid="4207" uid_parent="root" value="Class Path" outputs="value:4207.value"/>
+  <Node _name="Open VI Reference" inputs="application reference (local):,vi path:4200.value,error in (no error):4203.value" outputs="vi reference:4210.vi,error out:4210.err" uid="4210" uid_parent="root"/>
+  <Node _name="Invoke Node" target="Ctrl Val.Set" type="{LV.VI}" inputs="reference:4210.vi,error in (no error):4210.err,Control Name:4207.value,Value:4201.value" outputs="reference out:4215.ref,error out:4215.err" uid="4215" uid_parent="root"/>
+  <Node _name="Invoke Node" target="Run VI" type="{LV.VI}" inputs="reference:4215.ref,error in (no error):4215.err,Wait until done:4206.value,Auto Dispose Ref:4206.value" outputs="reference out:4220.ref,error out:4220.err" uid="4220" uid_parent="root"/>
+  <Structure _name="Case Structure" selectin="4220.err" uid="4230" uid_parent="root">
+    <Tunnel _id="In1" inputs="value:4220.err" uid="4231" uid_parent="4230"/>
+    <Tunnel _id="In2" inputs="value:4202.value" uid="4232" uid_parent="4230"/>
+    <CaseFrame selector="No Error" selectout="" uid="4233" uid_parent="4230">
+      <Tunnel _id="In1" outputs="value:4234.value" uid="4234" uid_parent="4233"/>
+      <Tunnel _id="In2" outputs="value:4235.value" uid="4235" uid_parent="4233"/>
+      <Node _name="Wait (ms)" inputs="milliseconds to wait:4235.value" outputs="millisecond timer value:" uid="4236" uid_parent="4233"/>
+      <Tunnel _id="Out1" inputs="value:4234.value" uid="4237" uid_parent="4233"/>
+    </CaseFrame>
+    <CaseFrame selector="Error" selectout="" uid="4238" uid_parent="4230">
+      <Tunnel _id="In1" outputs="value:4239.value" uid="4239" uid_parent="4238"/>
+      <Tunnel _id="In2" outputs="value:" uid="4240" uid_parent="4238"/>
+      <Tunnel _id="Out1" inputs="value:4239.value" uid="4241" uid_parent="4238"/>
+    </CaseFrame>
+    <Tunnel _id="Out1" outputs="value:4242.value" uid="4242" uid_parent="4230"/>
+  </Structure>
+  <Node _name="Property Node" fields="read+Execution\3AState" type="{LV.VI}" inputs="reference:4220.ref,error in (no error):4242.value" outputs="Execution\3AState:4250.state,reference out:4250.ref,error out:4250.err" uid="4250" uid_parent="root"/>
+  <Node _name="Invoke Node" target="Abort VI" type="{LV.VI}" inputs="reference:4250.ref,error in (no error):" outputs="reference out:4260.ref,error out:" uid="4260" uid_parent="root"/>
+  <Node _name="Close Reference" inputs="reference:4260.ref,error in (no error):4250.err" outputs="error out:4270.err" uid="4270" uid_parent="root"/>
+</VI>
+<?lvmcp pane="4815"?>

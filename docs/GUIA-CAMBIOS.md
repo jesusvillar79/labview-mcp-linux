@@ -140,7 +140,7 @@ Con eso se obtienen:
 
 * SDK `mcp` 2.3. En la versión 2 `FastMCP` pasó a llamarse
   `from mcp.server.mcpserver import MCPServer`.
-* Tiene 50 herramientas (19 al principio, 8 más en la fase 1, §4.6, 12 en la fase 2, §4.7, 1 en la fase 3, §4.8, 7 en la fase 4, §4.9, y 3 en la fase 5, §4.10), que se agrupan así:
+* Tiene 51 herramientas (19 al principio, 8 más en la fase 1, §4.6, 12 en la fase 2, §4.7, 1 en la fase 3, §4.8, 7 en la fase 4, §4.9, y 4 en la fase 5, §4.10), que se agrupan así:
   * Las de texto (AIXML, *lint*, plantillas y referencia) funcionan sin LabVIEW.
   * Las de ejecución (`generate_vi`, `check_vi`, `run_vi` y `mass_compile`) usan LabVIEW.
   * También hay herramientas de búsqueda: ejemplos, `vi.lib` y una caché de ejemplos
@@ -181,7 +181,7 @@ Con eso se obtienen:
 | `lvai_dqmh_place_handler` | `place_dqmh_handler` |
 | `lvai_dqmh_remove_event`, `lvai_dqmh_rename_event`, `lvai_dqmh_remove_do_something` | `remove_dqmh_event`, `rename_dqmh_event`, `remove_dqmh_do_something` |
 | leer un módulo (varias respuestas `lvai_dqmh_*`) | `describe_dqmh_module` (sin LabVIEW) |
-| (no tiene herramientas de Workers) | `list_workers_examples`, `create_workers_example`, `patch_workers_linux` (§4.10) |
+| (no tiene herramientas de Workers) | `list_workers_examples`, `create_workers_example`, `create_worker`, `patch_workers_linux` (§4.10) |
 | Datos del módulo DQMH, pruebas unitarias, plantillas, convertir y duplicar eventos, renombrar módulos; VI Tester; métodos de clase (y las pruebas que los necesitan) | **No disponible todavía** |
 
 
@@ -546,6 +546,52 @@ proyecto que ya existe, un nombre con `/`, una carpeta base que no existe; los c
 `%d\n`, `\n\n` y el separador de WID `\` se dejan como están. Ningún ejemplo llama a `Add Error
 Log`, así que el `Dynamically Call Error Log.vi` protegido no les afecta.
 
+**Worker nuevo (`create_worker`).** El diálogo *Create New Worker* de Workers tiene contraseña,
+pero su plantilla no: `vi.lib/addons/_Workers/Templates/Worker` contiene `Worker
+Template.lvclass` (hija de `Workers.lvlib:Worker.lvclass`), `Main.vi`, `Main NR.vi`,
+`Initialization Data.ctl` y `Response Cases.ctl`. Todos los workers de los ejemplos de Workers
+tienen un solo `Main.vi` y esos dos typedefs, así que la herramienta conserva esos y deja fuera
+`Main NR.vi`. Lo que se midió al construirla:
+
+* LabVIEW no renombra una clase que está en `vi.lib`: *Save* de `{LV.Library}` a otra ruta solo
+  escribe una copia y los miembros conservan el nombre de la plantilla. Por eso primero se copia
+  el archivo de la clase a una carpeta temporal junto a la nueva, con las URLs de sus miembros
+  apuntando a copias a su lado.
+* Los datos privados de la clase enlazan `Response Cases.ctl` por su ruta de `vi.lib`, así que
+  LabVIEW carga **ese** archivo como miembro, no la copia. *Rename And Move Entire Library By
+  Path.vi* de NI guardó entonces el archivo instalado de la plantilla con el nombre de la clase
+  nueva, en su sitio (se restauró del respaldo de la fase). Precargar la copia no ayuda.
+* Lo que funciona es la mitad de solo copia del VI de NI, en un auxiliar nuevo
+  (`helpers-src/lvworkers_save_class_as.xml`): abre la clase temporal, toma la *VI Reference*
+  de cada miembro desde la propia clase (esté donde LabVIEW lo haya cargado), guarda la clase en
+  la ruta nueva (eso la renombra en memoria), guarda en la carpeta nueva cada miembro que existe
+  en disco y se salta los datos privados embebidos. No borra nada.
+* El *Save* final de la clase deja las URLs de los miembros apuntando a las copias temporales;
+  la herramienta las reescribe como `../<archivo>` (las URLs de un `.lvclass` son relativas al
+  archivo de la clase) y agrega la clase al `.lvproj` bajo *My Computer*, como listan las suyas
+  los ejemplos de Workers.
+* Protecciones: la carpeta de la plantilla y sus archivos quedan de solo lectura mientras
+  LabVIEW trabaja (así, la ruta mala de arriba se detiene con el error 8 en vez de escribir),
+  sus bytes se comparan antes y después y se reescriben si algo cambió, y la herramienta
+  comprueba que cada archivo nuevo tenga como dueña a la clase nueva.
+* La prueba de ejecución usa dos auxiliares más: `lvworkers_worker_launcher.vi` carga la clase
+  por ruta (*Get LV Class Default Value.vi*), la convierte a `Worker.lvclass` y llama al propio
+  *Worker Launcher Template.vi* de Workers; `lvworkers_try_worker.vi` ejecuta ese launcher sin
+  esperar, espera 6 s y lee su estado con la referencia de ejecución (2 = sigue corriendo, o sea
+  que el Main.vi del worker está vivo). La prueba se omite si hay un LabVIEW con ventana abierto,
+  porque el worker se quedaría corriendo en él.
+
+| Paso | Resultado | Tiempo |
+|---|---|---|
+| `create_worker` *Sensor Temperatura* en una copia de Workers Fundamentals | clase y 3 miembros en `Workers/Sensor Temperatura/`, cada archivo a nombre de la clase nueva, el proyecto la lista, Main.vi ejecutable, plantilla sin cambios | 9,3 s |
+| Clase cargada de nuevo: rutas de los miembros según LabVIEW | los 3 desde la carpeta nueva; ningún VI de `Worker Template` en memoria | `run_vi` |
+| Worker nuevo arrancado como Head Worker con el launcher plantilla de Workers | el launcher sigue corriendo a los 6 s, sin error | 6 s |
+| `create_worker` *Sensor Presion* con la prueba de ejecución | `runTest.ok`, el launcher en *Run top level* a los 6 s, plantilla sin cambios | 18,6 s |
+
+Controles negativos: una ruta de clase que no existe (el launcher termina: *Idle*), una carpeta
+de worker que ya existe (también un worker existente como `Worker A`), un nombre con `/`, un
+proyecto que no existe.
+
 ---
 
 ## 5. LabVIEW Community Edition
@@ -612,7 +658,8 @@ Pídeselo a Claude con tus palabras:
   `create_dqmh_module`, `add_dqmh_events`, `generate_vi` para los dos handlers,
   `place_dqmh_handler` y `check_vi` de Main.vi.
 * «Crea el ejemplo Workers Fundamentals en `~/Documents/LabVIEW`». Usa
-  `create_workers_example`. «Arregla las herramientas de Workers para Linux». Usa
+  `create_workers_example`. «Agrega un worker llamado Sensor a `~/App/App.lvproj`». Usa
+  `create_worker`. «Arregla las herramientas de Workers para Linux». Usa
   `patch_workers_linux`, primero en seco.
 
 Formato de las entradas de `run_vi`:
@@ -642,6 +689,7 @@ Formato de las entradas de `run_vi`:
 | Herramienta DQMH: "el módulo tiene cambios sin guardar" | Un VI del módulo tiene cambios sin guardar (a menudo en tu LabVIEW con ventana). Guárdalo o descártalo y repite |
 | `place_dqmh_handler`: "los nombres del handler no casan" | `problems` lista cada entrada del handler que no es un argumento y cada campo de respuesta sin una salida con ese nombre. Cambia los nombres de los controles e indicadores del handler |
 | Main.vi o el tester rotos tras `add_dqmh_events` o `remove_dqmh_event` | Lee `completionNeeded`: falta poner un handler, falta emitir un broadcast o hay que borrar restos de Delacor (§4.9) |
+| Workers *Create New Worker*: error 7 | La misma causa, VI con contraseña. Usa `create_worker` (§4.10) |
 | Workers *Create Example Projects*: error 7 en `Project:Open` | Workers arma la ruta con texto y `\`, y ese VI tiene contraseña. Usa `create_workers_example` (§4.10) |
 | `patch_workers_linux`: VIs en `protected` | Error 1040: su autor los protegió con contraseña. Se dejan como están; avisa a Scarfe Controls |
 | Un método de prueba o la clase dicen "Refers to a broken LabVIEW class" | Se recompuso un VI miembro fuera de `add_lunit_test_methods`. Vuelve a ejecutar `add_lunit_test_methods` para ese método |
@@ -658,7 +706,8 @@ Formato de las entradas de `run_vi`:
 * Workers (§4.10): 33 de los 45 VIs de herramientas que arman rutas de Windows tienen
   contraseña y no se arreglan, así que *Create Example Projects*, *Create New Worker*, *Create
   Launcher*, los ajustes de `Workers.ini` y el Error Log siguen fallando en Linux. Los ejemplos
-  funcionan con `create_workers_example`.
+  funcionan con `create_workers_example` y los workers nuevos con `create_worker`; agregar
+  mensajes y subWorkers a un worker sigue siendo a mano.
 * Todavía no hay soporte para:
   * VIs miembro con terminales de clase (métodos, overrides) y, por tanto, pruebas LUnit o
     Caraya de accessors de clases (la ruta de Zühlke con *placeholders* y *swap*);

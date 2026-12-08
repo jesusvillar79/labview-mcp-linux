@@ -162,8 +162,8 @@ This produces two helpers:
 
 * It uses the `mcp` SDK 2.3. In version 2, `FastMCP` became
   `from mcp.server.mcpserver import MCPServer`.
-* It has 50 tools (19 at first, 8 more in phase 1, §4.6, 12 in phase 2, §4.7, 1 in
-  phase 3, §4.8, 7 in phase 4, §4.9, and 3 in phase 5, §4.10):
+* It has 51 tools (19 at first, 8 more in phase 1, §4.6, 12 in phase 2, §4.7, 1 in
+  phase 3, §4.8, 7 in phase 4, §4.9, and 4 in phase 5, §4.10):
   * **text tools** (AIXML, lint, skeletons, reference) work without LabVIEW;
   * **execution tools** (`generate_vi`, `check_vi`, `run_vi`, `mass_compile`) use
     LabVIEW;
@@ -208,7 +208,7 @@ This produces two helpers:
 | `lvai_dqmh_place_handler` | `place_dqmh_handler` |
 | `lvai_dqmh_remove_event`, `lvai_dqmh_rename_event`, `lvai_dqmh_remove_do_something` | `remove_dqmh_event`, `rename_dqmh_event`, `remove_dqmh_do_something` |
 | reading a module (several `lvai_dqmh_*` answers) | `describe_dqmh_module` (no LabVIEW) |
-| (no Workers tools) | `list_workers_examples`, `create_workers_example`, `patch_workers_linux` (§4.10) |
+| (no Workers tools) | `list_workers_examples`, `create_workers_example`, `create_worker`, `patch_workers_linux` (§4.10) |
 | DQMH module data, unit tests, templates, convert and duplicate events, module rename; VI Tester; class methods (and tests that need them) | **not yet available** |
 
 
@@ -565,6 +565,50 @@ folder that already exists, a name with `/`, a base folder that does not exist; 
 `%d\n`, `\n\n` and the WID separator `\` are left as they are. No example calls `Add Error
 Log`, so the protected `Dynamically Call Error Log.vi` does not affect them.
 
+**New worker (`create_worker`).** Workers' *Create New Worker* dialog is protected, but its
+template is not: `vi.lib/addons/_Workers/Templates/Worker` holds `Worker Template.lvclass`
+(child of `Workers.lvlib:Worker.lvclass`), `Main.vi`, `Main NR.vi`, `Initialization Data.ctl`
+and `Response Cases.ctl`. Every worker in Workers' examples has one `Main.vi` and the same two
+typedefs, so the tool keeps those and leaves `Main NR.vi` out. Measured while building it:
+
+* LabVIEW does not rename a class that lives in `vi.lib`: `{LV.Library}` *Save* to another path
+  only writes a copy, and the members keep the template's name. The class file is therefore
+  copied out first, to a staging folder next to the new one, with its member URLs pointing at
+  copies beside it.
+* The class private data links `Response Cases.ctl` by its `vi.lib` path, so LabVIEW loads
+  **that** file as the member, not the copy. NI's *Rename And Move Entire Library By Path.vi*
+  then saved the installed template file under the new class name, in place (restored from the
+  phase backup). Preloading the copy does not help.
+* The route that works is the copy-only half of NI's VI, in a new helper
+  (`helpers-src/lvworkers_save_class_as.xml`): open the staged class, take every member's
+  *VI Reference* from the class itself (wherever LabVIEW loaded it from), save the class to the
+  new path (this renames it in memory), save each member that exists on disk into the new
+  folder, and skip the embedded private data. Nothing is deleted.
+* The final class *Save* leaves the member URLs pointing at the staging copies; the tool
+  rewrites them as `../<file>` (URLs in a `.lvclass` are relative to the class file) and adds
+  the class to the `.lvproj` under *My Computer*, as Workers' examples list theirs.
+* Guards: the template folder and its files are read-only while LabVIEW works (with them
+  read-only, the bad route above stops with error 8 instead of writing), its bytes are compared
+  before and after and written back if anything changed, and the tool checks that every new
+  file names the new class as its owner.
+* The run test uses two more helpers: `lvworkers_worker_launcher.vi` loads the class by path
+  (*Get LV Class Default Value.vi*), casts it to `Worker.lvclass` and calls Workers' own
+  *Worker Launcher Template.vi*; `lvworkers_try_worker.vi` runs that launcher without waiting,
+  waits 6 s and reads its state through the run reference (2 = still running, so the worker's
+  Main.vi is alive). The test is skipped when a GUI LabVIEW is open, because the worker would
+  stay running in it.
+
+| Step | Result | Time |
+|---|---|---|
+| `create_worker` *Sensor Temperatura* in a copy of Workers Fundamentals | class and 3 members in `Workers/Sensor Temperatura/`, every file owned by the new class, project lists it, Main.vi runnable, template unchanged | 9.3 s |
+| Class loaded afresh: member paths from LabVIEW | all 3 from the new folder; no `Worker Template` VI in memory | `run_vi` |
+| New worker started as Head Worker through Workers' launcher template | launcher still running after 6 s, no error | 6 s |
+| `create_worker` *Sensor Presion* with the run test | `runTest.ok`, launcher state *Run top level* after 6 s, template unchanged | 18.6 s |
+
+Negative controls: a class path that does not exist (the launcher ends: *Idle*), a worker
+folder that already exists (also an existing worker such as `Worker A`), a name with `/`, a
+project that does not exist.
+
 ---
 
 ## 5. LabVIEW Community Edition
@@ -631,7 +675,8 @@ Ask Claude in your own words:
   `create_dqmh_module`, `add_dqmh_events`, `generate_vi` for the two handlers,
   `place_dqmh_handler`, and `check_vi` on Main.vi.
 * *"Create the Workers Fundamentals example in `~/Documents/LabVIEW`."* This uses
-  `create_workers_example`. *"Fix the Workers tools for Linux."* This uses
+  `create_workers_example`. *"Add a worker called Sensor to `~/App/App.lvproj`."* This uses
+  `create_worker`. *"Fix the Workers tools for Linux."* This uses
   `patch_workers_linux`, first as a dry run.
 
 `run_vi` input format:
@@ -662,6 +707,7 @@ Ask Claude in your own words:
 | DQMH tool: "el módulo tiene cambios sin guardar" | A VI of the module has unsaved changes (often in your windowed LabVIEW). Save or revert it, then repeat |
 | `place_dqmh_handler`: "los nombres del handler no casan" | `problems` lists each handler input that is not an argument and each reply field with no output of that name. Rename the handler's controls and indicators |
 | Main.vi or the tester broken after `add_dqmh_events` or `remove_dqmh_event` | Read `completionNeeded`: a handler still to place, a broadcast still to fire, or Delacor's leftovers to delete (§4.9) |
+| Workers *Create New Worker*: error 7 | Same cause, protected VI. Use `create_worker` (§4.10) |
 | Workers *Create Example Projects*: error 7 at `Project:Open` | Workers builds the path from text with `\`, and that VI is password protected. Use `create_workers_example` (§4.10) |
 | `patch_workers_linux`: VIs under `protected` | Error 1040: the author protected them with a password. They are left as they are; tell Scarfe Controls |
 | A test method or class shows "Refers to a broken LabVIEW class" | A member VI was recomposed outside `add_lunit_test_methods`. Run `add_lunit_test_methods` again for that method |
@@ -678,7 +724,8 @@ Ask Claude in your own words:
 * Workers (§4.10): 33 of the 45 tool VIs that build Windows paths are password protected and
   are not patched, so *Create Example Projects*, *Create New Worker*, *Create Launcher*, the
   `Workers.ini` settings and the Error Log still fail on Linux. The examples work through
-  `create_workers_example`.
+  `create_workers_example` and new workers through `create_worker`; adding messages and
+  subWorkers to a worker is still done by hand.
 * There is no support yet for:
   * class member VIs with class-typed terminals (methods, overrides), and therefore LUnit or
     Caraya tests of class accessors (Zühlke's placeholder + swap route);

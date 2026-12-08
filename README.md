@@ -55,7 +55,7 @@ Instruments (Emerson).
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>50 tools"]
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>51 tools"]
 
     subgraph Z["Zühlke labview-mcp v3.3.6 - unchanged, MIT"]
         E["pylabview engine<br/>vi2aixml / aixml2vi"]
@@ -139,7 +139,11 @@ same job in Python: it copies the example, rewrites the project links that leave
 (`../../../../../vi.lib/...`) as `/<vilib>/...` and checks every launcher VI.
 `patch_workers_linux` changes `\` to `/` in place, through VI Scripting, in the path
 constants of the Workers tool VIs that are **not** password protected (12 of 45), after a
-dated backup.
+dated backup. *Create New Worker* is protected too, so `create_worker` builds a worker from
+Workers' own template (`vi.lib/addons/_Workers/Templates/Worker`): it saves a copy of the
+template class under the new name, adds it to your project and starts it for 6 s to prove its
+Main.vi runs. The installed template is read-only while LabVIEW works and is compared byte by
+byte before and after.
 
 ## Quick start
 
@@ -223,6 +227,7 @@ claude plugin disable labview-mcp@zuehlke-labview
 | `describe_dqmh_module` | Reads a DQMH module: type, requests and broadcasts with arguments and reply, framework or yours | no |
 | `list_workers_examples` | Lists the Workers 5 example projects (3 sample projects, 2 from the Worker User Library) and whether they are installed | no |
 | `create_workers_example` | Creates a Workers example project in your folder (what Workers' own dialog does, which fails on Linux); links fixed, every launcher VI checked | yes |
+| `create_worker` | Creates a new worker (class child of `Worker.lvclass`, Main.vi, Initialization Data, Response Cases) in your project from Workers' template, what Workers' *Create New Worker* does; Main.vi checked and started for 6 s | yes |
 | `patch_workers_linux` | Fixes the Workers tool VIs that build Windows paths from text; dry run by default, dated backup before changing anything; password-protected VIs are listed, never touched | yes |
 | `document_labview` | **Word documentation** (`.docx`) of a `.lvlib`, `.lvclass`, `.lvproj` or folder: structure diagram with access scope, UML class diagram, table of contents, and one section per public VI with the icon and connector pane drawn by LabVIEW, its description and terminal table. English, Spanish or German; optional PDF | optional |
 | `mass_compile` | Compiles a folder | yes |
@@ -269,19 +274,20 @@ Linux**, version 26.3.1. In that package `labview` is a symlink to `labviewcommu
   author, so `patch_workers_linux` does not touch them. On Linux, *Create Example Projects*,
   *Create New Worker*, *Create Launcher*, the `Workers.ini` settings and the **Error Log**
   (`Add Error Log`, in the run-time library) still fail until Scarfe Controls fixes them. The
-  examples do not use the Error Log; for them use `create_workers_example`.
+  examples do not use the Error Log; for them use `create_workers_example`, and for a new
+  worker `create_worker`.
 * If you already have a LabVIEW window open, it also listens on port 3363 and the tools use
   that instance.
 
 ## Repository layout
 
 ```
-server.py          MCP server (50 tools)
+server.py          MCP server (51 tools)
 lvenv.py           paths, engine runner, LabVIEWCLI wrapper
 lvclass.py         .lvproj / .lvclass / .lvlib files without LabVIEW (projects, field carrier, readers)
 lvdoc.py           Word documentation data: structure, scope, classes, VIs (port of Zühlke's agent)
 lvdqmh.py          DQMH without LabVIEW: names, event rules, handler wiring plan, module reader
-lvworkers.py       Workers 5: example catalogue and copy, link rewrite, Linux path rule, backup
+lvworkers.py       Workers 5: example catalogue and copy, link rewrite, Linux path rule, backup, new worker from the template
 docx2pdf_lo.py     .docx -> PDF with LibreOffice, table of contents updated
 build_helpers.py   adapts Zühlke's helper VIs to the RunVI connector pane (generic adapter)
 helpers-src/       AIXML of this project's own helper VIs (batch documentation printer,

@@ -81,7 +81,10 @@ Workers 5 (Scarfe Controls, VIPM): its own Create Example Projects dialog fails 
  (example, dest_folder, project_name): it copies the example, fixes its links and checks
  every launcher VI. Nothing installed by Workers is modified. patch_workers_linux (dry run
  by default; apply=True makes a dated backup first) fixes the Workers tool VIs that are not
- password protected; report its 'protected' list to the user.
+ password protected; report its 'protected' list to the user. Workers' Create New Worker
+ dialog is protected too: create_worker(project_path, worker_name) builds the worker from
+ Workers' own template (class, Main.vi, typedefs), adds it to the .lvproj and, with no GUI
+ LabVIEW open, starts it for 6 s to prove Main.vi runs.
 LabVIEW runs headless on VI Server port 3363 (localhost); if the user's GUI LabVIEW is open,
 the tools use that instance instead.
 """
@@ -2531,6 +2534,132 @@ def create_workers_example(example: str, dest_folder: str, project_name: str = "
         res["launcherState"] = checks
     res["seconds"] = round(time.time() - t0, 1)
     res["next"] = ("Abre %s en LabVIEW y ejecuta un VI de Launchers/." % res["project"])
+    return res
+
+
+@mcp.tool()
+def create_worker(project_path: str, worker_name: str, folder: str = "",
+                  verify: bool = True) -> dict:
+    """Crea un worker nuevo de Workers 5 en Linux, lo que hace el diálogo 'Create New Worker'
+    de Workers (protegido con contraseña y que en Linux falla con error 7). Parte de la
+    plantilla de Workers (vi.lib/addons/_Workers/Templates/Worker, sin contraseña): crea
+    <folder>/<worker_name>.lvclass, hija de Workers.lvlib:Worker.lvclass, con Main.vi,
+    Initialization Data.ctl y Response Cases.ctl, y la agrega al proyecto (My Computer).
+    folder vacío = <carpeta del proyecto>/Workers/<worker_name>. La plantilla instalada no
+    se modifica: queda de solo lectura mientras LabVIEW trabaja y se compara byte a byte
+    antes y después.
+    verify=True comprueba que Main.vi es ejecutable y ARRANCA el worker como Head Worker
+    6 s con un launcher de prueba (lo hace solo con el LabVIEW sin ventana, que luego se
+    cierra; con tu LabVIEW con ventana abierto esa prueba se omite).
+    Si tienes el proyecto abierto en LabVIEW, ciérralo antes (sin guardar) y vuelve a
+    abrirlo después: el .lvproj se edita como texto."""
+    miss = _workers_missing()
+    if miss:
+        return {"ok": False, "error": miss}
+    root = lvenv.LV_ROOT
+    tdir = lvworkers.template_dir(root)
+    if not all(os.path.isfile(os.path.join(tdir, f)) for f in
+               [lvworkers.WORKER_TEMPLATE_CLASS] + lvworkers.WORKER_FILES):
+        return {"ok": False, "error": "no encuentro la plantilla de worker de Workers en %s"
+                % tdir}
+    bad = lvworkers.name_problem(worker_name)
+    if bad:
+        return {"ok": False, "error": bad.replace("del proyecto", "del worker")}
+    if worker_name.lower().endswith(".lvclass"):
+        worker_name = worker_name[:-8]
+    proj = _abs(project_path)
+    if not (proj.endswith(".lvproj") and os.path.isfile(proj)):
+        return {"ok": False, "error": "no existe el proyecto %s" % proj}
+    dest = _abs(folder) if folder else os.path.join(os.path.dirname(proj), "Workers",
+                                                     worker_name)
+    cls = os.path.join(dest, worker_name + ".lvclass")
+    if os.path.exists(dest):
+        return {"ok": False, "error": "ya existe %s: elige otro nombre o carpeta" % dest}
+    if lvworkers.project_has_item(proj, worker_name + ".lvclass"):
+        return {"ok": False, "error": "el proyecto ya tiene una clase %s.lvclass"
+                % worker_name}
+    gui = [p for p in _labview_running() if "--headless" not in p]
+    t0 = time.time()
+    staging = os.path.join(os.path.dirname(dest), ".lvmcp-%s-tmp" % worker_name)
+    shutil.rmtree(staging, ignore_errors=True)
+    os.makedirs(dest)
+    before = lvworkers.snapshot(tdir)
+    res = {"ok": False, "class": cls, "folder": dest}
+    try:
+        staged = lvworkers.stage_template(root, staging)
+        with lvworkers.ReadOnly(tdir):
+            out, txt = _call("lvworkers_save_class_as",
+                             {"Class Path": staged, "New Class Path": cls})
+    finally:
+        if not gui:
+            lvenv.kill_headless()
+        fixed = lvworkers.restore_snapshot(tdir, before)
+        shutil.rmtree(staging, ignore_errors=True)
+    if fixed:
+        res["templateRestored"] = fixed
+    if out is None:
+        shutil.rmtree(dest, ignore_errors=True)
+        res["error"] = "LabVIEW no respondió"
+        res["cli"] = txt[-1500:]
+        return res
+    err = _error_of(out, "error out")
+    member_errors = [{"file": os.path.basename(str(p)), "error": e}
+                     for p, e in zip(out.get("Saved Paths", []), out.get("Member Errors", []))
+                     if e.get("status") and "Not A Path" not in str(p)]
+    missing = lvworkers.fix_class_urls(cls) if os.path.isfile(cls) else ["(la clase)"]
+    owner = [] if missing else lvworkers.wrong_owner(dest, worker_name + ".lvclass")
+    if err or member_errors or missing or owner:
+        shutil.rmtree(dest, ignore_errors=True)
+        res.update({"error": err or ("no se guardaron todos los miembros" if member_errors
+                                     or missing else
+                                     "los archivos quedaron a nombre de la plantilla: el "
+                                     "LabVIEW usado ya tenía 'Worker Template.lvclass' en "
+                                     "memoria. Cierra LabVIEW sin guardar y repite."),
+                    "memberErrors": member_errors, "missing": missing,
+                    "wrongOwner": owner})
+        return res
+    res["files"] = sorted(os.listdir(dest))
+    res["projectUrl"] = lvworkers.add_class_to_project(proj, cls)
+    res["project"] = proj
+    res["ok"] = True
+    if verify:
+        st = _exec_state(os.path.join(dest, "Main.vi"))
+        res["mainState"] = st.get("execState", st)
+        if not str(res["mainState"]).startswith("idle"):
+            res["ok"] = False
+            res["broken"] = st
+        elif gui:
+            res["runTest"] = ("omitida: tu LabVIEW con ventana está abierto y la prueba "
+                              "dejaría el worker corriendo en él")
+        else:
+            launcher = os.path.join(lvenv.HELPERS, "lvworkers_worker_launcher.vi")
+            if not os.path.isfile(launcher):
+                res["runTest"] = "omitida: falta helpers/lvworkers_worker_launcher.vi"
+            else:
+                try:
+                    out, txt = _call("lvworkers_try_worker", {
+                        "Launcher Path": launcher, "Class Path": cls, "Wait ms": 6000})
+                finally:
+                    lvenv.kill_headless()
+                if out is None:
+                    res["runTest"] = {"ok": False, "cli": txt[-1500:]}
+                else:
+                    state = out.get("Launcher State")
+                    e = _error_of(out, "error out")
+                    # el estado llega como enum: 2 / "Run top level" = sigue corriendo
+                    running = state in (2, "2", "Run top level") and not e
+                    res["runTest"] = {"ok": running, "launcherState": state,
+                                      "meaning": ("Main.vi del worker sigue corriendo a "
+                                                  "los 6 s" if running else
+                                                  "el worker no quedó corriendo"),
+                                      **({"error": e} if e else {})}
+                    if not running:
+                        res["ok"] = False
+    res["templateUnchanged"] = not fixed
+    res["seconds"] = round(time.time() - t0, 1)
+    res["next"] = ("Abre %s: la clase está en My Computer. Agrega mensajes con los casos "
+                   "de Main.vi y lánzala desde un launcher (como Launchers/ de un ejemplo) "
+                   "o como subWorker de otro worker." % proj)
     return res
 
 

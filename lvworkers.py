@@ -233,3 +233,163 @@ def backup(lv_root: str, dest_dir: str, stamp: str) -> str:
             if os.path.isdir(full):
                 tar.add(full, arcname=folder)
     return path
+
+
+# ---------------------------------------------------------------------------------------
+# New worker without Workers' "Create New Worker" dialog (password protected, fails on
+# Linux). The class is built from Workers' own template, vi.lib/addons/_Workers/Templates/
+# Worker (not protected): Worker Template.lvclass (child of Workers.lvlib:Worker.lvclass),
+# Main.vi, Initialization Data.ctl and Response Cases.ctl. Main NR.vi (the template's other
+# Main) is left out: every worker of Workers' examples has a single Main.vi.
+#
+# Measured 2026-12-07 (LabVIEW 2026 Linux):
+# - LabVIEW does not rename a class that lives in vi.lib ({LV.Library} Save to another path
+#   only writes a copy, members keep the template's name), so the class file is copied out
+#   first, with its member URLs pointed at copies next to it.
+# - The class private data links Response Cases.ctl by its vi.lib path, so LabVIEW loads
+#   THAT file as the member, not the copy, and saves it under the new name in place
+#   (it changed the installed template once; restored from the backup). Hence: the template
+#   is made read-only while LabVIEW works, every member is saved to the new folder from the
+#   reference LabVIEW actually holds (lvworkers_save_class_as.vi), and the template's bytes
+#   are compared before and after.
+# - The final class Save leaves the member URLs pointing at the staging copies: they are
+#   rewritten here (URLs in a .lvclass are relative to the class FILE: "../Main.vi").
+# ---------------------------------------------------------------------------------------
+WORKER_TEMPLATE = "vi.lib/addons/_Workers/Templates/Worker"
+WORKER_TEMPLATE_CLASS = "Worker Template.lvclass"
+WORKER_FILES = ["Main.vi", "Initialization Data.ctl", "Response Cases.ctl"]
+_TEMPLATE_URL = 'URL="/&lt;vilib&gt;/addons/_Workers/Templates/Worker/'
+_VI_ITEM = re.compile(r'(<Item Name="([^"]+\.(?:vi|vim|ctl))" Type="VI" )URL="([^"]*)"')
+
+
+def template_dir(lv_root: str) -> str:
+    return os.path.join(lv_root, WORKER_TEMPLATE)
+
+
+def stage_template(lv_root: str, staging: str) -> str:
+    """Copies the worker template class and its members to staging; the class lists the
+    copies (../<file>) and no longer lists Main NR.vi. Returns the staged class path."""
+    src = template_dir(lv_root)
+    os.makedirs(staging)
+    for f in [WORKER_TEMPLATE_CLASS] + WORKER_FILES:
+        shutil.copyfile(os.path.join(src, f), os.path.join(staging, f))
+    cls = os.path.join(staging, WORKER_TEMPLATE_CLASS)
+    with open(cls, encoding="utf-8-sig", newline="") as fh:
+        text = fh.read()
+    text = text.replace(_TEMPLATE_URL, 'URL="../')
+    text = re.sub(r'\t<Item Name="Main NR\.vi".*?</Item>\n', "", text, flags=re.S)
+    with open(cls, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write(text)
+    return cls
+
+
+def snapshot(folder: str) -> dict:
+    out = {}
+    for f in sorted(os.listdir(folder)):
+        p = os.path.join(folder, f)
+        if os.path.isfile(p):
+            with open(p, "rb") as fh:
+                out[f] = fh.read()
+    return out
+
+
+def restore_snapshot(folder: str, snap: dict) -> list[str]:
+    """Writes back every file of the snapshot that changed or vanished, deletes files that
+    were not there. Returns the names it fixed."""
+    fixed = []
+    now = snapshot(folder)
+    for f, data in snap.items():
+        if now.get(f) != data:
+            p = os.path.join(folder, f)
+            if os.path.exists(p):
+                os.chmod(p, 0o644)
+            with open(p, "wb") as fh:
+                fh.write(data)
+            fixed.append(f)
+    for f in set(now) - set(snap):
+        os.remove(os.path.join(folder, f))
+        fixed.append(f)
+    return fixed
+
+
+class ReadOnly:
+    """Removes write permission from a folder and its files while the block runs."""
+
+    def __init__(self, folder: str):
+        self.folder = folder
+        self.modes = {}
+
+    def __enter__(self):
+        paths = [self.folder] + [os.path.join(self.folder, f) for f in os.listdir(self.folder)]
+        for p in paths:
+            self.modes[p] = os.stat(p).st_mode
+        for p in paths[1:] + paths[:1]:
+            os.chmod(p, self.modes[p] & ~0o222)
+        return self
+
+    def __exit__(self, *exc):
+        for p in [self.folder] + [p for p in self.modes if p != self.folder]:
+            if os.path.exists(p):
+                os.chmod(p, self.modes[p])
+        return False
+
+
+def fix_class_urls(class_path: str) -> list[str]:
+    """Points every VI member of the class at <class folder>/<member name>. Returns the
+    member files that are missing there."""
+    folder = os.path.dirname(class_path)
+    with open(class_path, encoding="utf-8-sig", newline="") as fh:
+        text = fh.read()
+    missing = []
+
+    def sub(m):
+        name = html.unescape(m.group(2))
+        if not os.path.isfile(os.path.join(folder, name)):
+            missing.append(name)
+        return '%sURL="../%s"' % (m.group(1), html.escape(name, quote=False))
+    text = _VI_ITEM.sub(sub, text)
+    with open(class_path, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write(text)
+    return missing
+
+
+def project_has_item(project: str, item_name: str) -> bool:
+    with open(project, encoding="utf-8-sig", newline="") as fh:
+        return ('<Item Name="%s"' % html.escape(item_name, quote=True)) in fh.read()
+
+
+def add_class_to_project(project: str, class_path: str) -> str:
+    """Adds the class under My Computer (before Dependencies, like Workers' examples).
+    URLs in a .lvproj are relative to the project FILE. Returns the URL written."""
+    with open(project, encoding="utf-8-sig", newline="") as fh:
+        text = fh.read()
+    nl = "\r\n" if "\r\n" in text else "\n"
+    url = os.path.relpath(class_path, project).replace(os.sep, "/")
+    line = '\t\t<Item Name="%s" Type="LVClass" URL="%s"/>%s' % (
+        html.escape(os.path.basename(class_path), quote=True), html.escape(url, quote=False), nl)
+    m = re.search(r'\t\t<Item Name="Dependencies" Type="Dependencies"', text)
+    if m:
+        text = text[:m.start()] + line + text[m.start():]
+    else:
+        m = re.search(r'<Item Name="My Computer" Type="My Computer">[^\n]*\n', text)
+        if not m:
+            raise ValueError("el proyecto no tiene 'My Computer'")
+        text = text[:m.end()] + line + text[m.end():]
+    with open(project, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write(text)
+    return url
+
+
+def wrong_owner(folder: str, class_name: str) -> list[str]:
+    """Member files whose saved owner is not class_name (a LabVIEW file stores its owning
+    library's qualified name as plain text). Catches a LabVIEW that already had the
+    template class in memory and handed back that one instead of the copy."""
+    want = class_name.encode("utf-8")
+    old = WORKER_TEMPLATE_CLASS.encode("utf-8")
+    bad = []
+    for f in WORKER_FILES:
+        with open(os.path.join(folder, f), "rb") as fh:
+            data = fh.read()
+        if want not in data or old in data:
+            bad.append(f)
+    return bad
