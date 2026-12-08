@@ -72,6 +72,12 @@ GENERIC = [
     "lvlu_run_tests",
     # documentación Word (propio, en helpers-src/): imprime VIs a HTML para sacar sus imágenes
     "lvmcp_print_docs",
+    # Workers (propio): cambia el valor de constantes de texto por scripting, sin recomponer
+    "lvworkers_replace_string_constants",
+    # Workers (propio): guarda una copia de una clase con otro nombre sin tocar el original
+    "lvworkers_save_class_as",
+    # Workers (propio): lanza un launcher de prueba con la ruta de una clase y dice si sigue corriendo
+    "lvworkers_try_worker",
 ]
 
 ERR_TYPE = "cluster{bool.status,int32.code,string.source}"
@@ -99,6 +105,19 @@ DQMH_GENERIC = [
     "lvdqmh_wire_tester_event",
     "lvdqmh_place_frame_handler",
 ]
+
+
+# Workers 5 (Scarfe Controls): launcher genérico que create_worker usa para probar un worker
+# nuevo. Llama a Worker Launcher Template.vi de Workers: solo se genera si Workers está instalado.
+WORKERS_SUB = [
+    "lvworkers_worker_launcher",
+]
+
+
+def workers_dir():
+    from lvenv import LV_ROOT
+    d = os.path.join(LV_ROOT or "", "vi.lib", "addons", "_Workers")
+    return d if os.path.isdir(d) else None
 
 
 def dqmh_dir():
@@ -425,6 +444,13 @@ def main():
             xml, manifest[name + ".vi"] = adapt_generic(name)
             if not only or name in only or "dqmh" in only:
                 _write_and_compose(name + ".vi", xml, [dq])
+    if workers_dir() is None:
+        print("Workers no está instalado (vi.lib/addons/_Workers): se omite su launcher de prueba")
+    else:
+        for name in WORKERS_SUB:
+            if not only or name in only or "workers" in only:
+                _write_and_compose(name + ".vi", open(helper_source(name + ".xml"),
+                                                      encoding="utf-8").read())
     with open(os.path.join(HELPERS, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1, ensure_ascii=False)
 

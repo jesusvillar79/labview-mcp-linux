@@ -27,7 +27,7 @@ se comunica con LabVIEW mediante un add-on gRPC de Windows.
 
 Este repositorio solo añade un **puente fino para Linux**:
 
-* son **≈ 4 400 líneas** de Python y shell;
+* son **≈ 4 800 líneas** de Python y shell;
 * usa **sin modificar** el motor de Zühlke, que tiene **≈ 57 000 líneas** de Python;
 * cambia la capa exclusiva de Windows por `LabVIEWCLI`, la herramienta de línea de
   comandos de NI;
@@ -40,7 +40,8 @@ Este repositorio solo añade un **puente fino para Linux**:
 | La documentación Word: el generador `generate_labview_doc.py` (maquetación, diagramas de estructura y UML, `.docx`) y la receta detrás (reglas de ámbito, padres, despacho dinámico desde la exportación, icono y panel de conectores con `Print.VI To HTML`) | **Zühlke** |
 | DQMH: los envoltorios de los VIs de scripting de Delacor (módulo nuevo, eventos, cableado del tester, poner un handler en un frame de mensaje), las reglas de los tipos de evento, el plan que cablea un handler por nombre y las mediciones de lo que Delacor deja sin terminar | **Zühlke** |
 | El scripting de DQMH en sí (plantillas, Event Scripter) | **Delacor** (DQMH 7.x, lo instalas tú con VIPM) |
-| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI` (ahora también saca controles de dentro de estructuras), paso de la orquestación a Python (incluido el agente de documentación, como una sola herramienta, y las herramientas DQMH), exportación a PDF con LibreOffice e instalador | este repositorio |
+| El framework Workers 5, sus herramientas y sus proyectos de ejemplo | **Scarfe Controls** (lo instalas tú con VIPM) |
+| Servidor MCP para Linux, puente con LabVIEWCLI, adaptador general de los auxiliares a `RunVI` (ahora también saca controles de dentro de estructuras), paso de la orquestación a Python (incluido el agente de documentación, como una sola herramienta, y las herramientas DQMH), las herramientas de Workers (ejemplos, worker nuevo desde la plantilla y arreglo de rutas para Linux; el plugin de Zühlke no tiene), exportación a PDF con LibreOffice e instalador | este repositorio |
 
 El motor **no se redistribuye aquí**. `setup.sh` lo descarga del release oficial de
 Zühlke, fijado en la versión v3.3.6. Si Zühlke publica soporte oficial para Linux, usa
@@ -55,7 +56,7 @@ Instruments (Emerson).
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>47 herramientas"]
+    C["Claude Code"] -- "MCP (stdio)" --> S["server.py<br/>51 herramientas"]
 
     subgraph Z["Zühlke labview-mcp v3.3.6 - sin cambios, MIT"]
         E["motor pylabview<br/>vi2aixml / aixml2vi"]
@@ -123,6 +124,19 @@ flowchart TD
     F --> R["check_vi de Main.vi y ejecutar el módulo<br/>desde un VI llamador con run_vi"]
 ```
 
+Workers 5 en Linux. Su propio diálogo *Create Example Projects* falla con el error 7 porque
+arma las rutas con texto y separadores de Windows (`ProjectTemplates\Source\Workers\...`); en
+Linux, Build Path toma todo ese texto como un solo nombre de archivo. `create_workers_example`
+hace lo mismo en Python: copia el ejemplo, reescribe los enlaces del proyecto que salen de la
+carpeta (`../../../../../vi.lib/...`) como `/<vilib>/...` y comprueba cada VI launcher.
+`patch_workers_linux` cambia `\` por `/` en el sitio, con VI Scripting, en las constantes de
+ruta de los VIs de herramientas de Workers que **no** tienen contraseña (12 de 45), después de
+un respaldo fechado. *Create New Worker* también tiene contraseña, así que `create_worker` arma
+el worker con la propia plantilla de Workers (`vi.lib/addons/_Workers/Templates/Worker`): guarda
+una copia de la clase plantilla con el nombre nuevo, la agrega a tu proyecto y la arranca 6 s
+para demostrar que su Main.vi corre. La plantilla instalada queda de solo lectura mientras
+LabVIEW trabaja y se compara byte a byte antes y después.
+
 ## Instalación rápida
 
 Requisitos:
@@ -135,6 +149,9 @@ Requisitos:
   solo para el PDF opcional.
 * Para DQMH: DQMH 7.x instalado con VIPM antes de `setup.sh` (los auxiliares DQMH solo se
   construyen si encuentra DQMH).
+* Para Workers: Workers 5 instalado con VIPM. En Linux instala *Workers Framework Core* y
+  *Workers Development Tools*; el metapaquete *Workers SDK* y el *Debug Server* son solo para
+  Windows.
 * Claude Code.
 
 ```bash
@@ -200,6 +217,10 @@ claude plugin disable labview-mcp@zuehlke-labview
 | `place_dqmh_handler` | Pone tu VI handler en el frame del evento dentro de Main.vi y lo cablea **por nombre** (argumentos, campos de respuesta, cadena de error); `dry_run` enseña el plan | sí |
 | `remove_dqmh_event`, `rename_dqmh_event`, `remove_dqmh_do_something` | Quitar y renombrar de Delacor y *Remove Do Something*, con el estado de Main.vi y del tester antes y después | sí |
 | `describe_dqmh_module` | Lee un módulo DQMH: tipo, peticiones y broadcasts con argumentos y respuesta, del framework o tuyos | no |
+| `list_workers_examples` | Lista los proyectos de ejemplo de Workers 5 (3 proyectos de muestra y 2 de la Worker User Library) y si están instalados | no |
+| `create_workers_example` | Crea un proyecto de ejemplo de Workers en tu carpeta (lo que hace el diálogo de Workers, que en Linux falla); enlaces corregidos y cada VI launcher comprobado | sí |
+| `create_worker` | Crea un worker nuevo (clase hija de `Worker.lvclass`, Main.vi, Initialization Data, Response Cases) en tu proyecto a partir de la plantilla de Workers, lo que hace *Create New Worker* de Workers; Main.vi comprobado y arrancado 6 s | sí |
+| `patch_workers_linux` | Arregla los VIs de herramientas de Workers que arman rutas de Windows con texto; por defecto solo informa, respaldo fechado antes de cambiar nada; los VIs con contraseña se listan y no se tocan | sí |
 | `document_labview` | **Documentación Word** (`.docx`) de una `.lvlib`, `.lvclass`, `.lvproj` o carpeta: diagrama de estructura con el ámbito de acceso, diagrama UML de clases, índice y una sección por VI público con el icono y el panel de conectores dibujados por LabVIEW, su descripción y la tabla de terminales. En inglés, español o alemán; PDF opcional | opcional |
 | `mass_compile` | Compila una carpeta | sí |
 | `run_vi_analyzer` | Ejecuta VI Analyzer, si está instalado | sí |
@@ -243,8 +264,34 @@ Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**,
   tester. **Renombrar** mantiene el nombre viejo en el frame del mensaje. Los campos de datos del
   módulo, las pruebas unitarias, las plantillas y renombrar o duplicar módulos aún no están
   portados.
+* Workers: 33 de los 45 VIs de Workers que arman rutas de Windows tienen contraseña de su
+  autor, y `patch_workers_linux` no los toca. En Linux, *Create Example Projects*, *Create New
+  Worker*, *Create Launcher*, los ajustes de `Workers.ini` y el **Error Log** (`Add Error Log`,
+  en la librería de ejecución) siguen fallando hasta que Scarfe Controls los arregle. Los
+  ejemplos no usan el Error Log; para ellos usa `create_workers_example`, y para un worker
+  nuevo `create_worker`.
 * Si ya tienes LabVIEW abierto con ventana, también escucha en el puerto 3363 y las
   herramientas usarán esa instancia.
+
+## Estructura del repositorio
+
+```
+server.py          servidor MCP (51 herramientas)
+lvenv.py           rutas, ejecución del motor, envoltorio de LabVIEWCLI
+lvclass.py         archivos .lvproj / .lvclass / .lvlib sin LabVIEW (proyectos, portador de campos, lectores)
+lvdoc.py           datos de la documentación Word: estructura, ámbito, clases, VIs (port del agente de Zühlke)
+lvdqmh.py          DQMH sin LabVIEW: nombres, reglas de eventos, plan de cableado del handler, lector de módulos
+lvworkers.py       Workers 5: catálogo y copia de ejemplos, reescritura de enlaces, regla de rutas de Linux, respaldo, worker nuevo desde la plantilla
+docx2pdf_lo.py     .docx -> PDF con LibreOffice, con el índice actualizado
+build_helpers.py   adapta los VIs auxiliares de Zühlke al panel de conectores de RunVI (adaptador general)
+helpers-src/       AIXML de los VIs auxiliares propios de este proyecto (impresión de documentación por lotes;
+                   para Workers: reemplazo de constantes de texto, copia de una clase con otro nombre,
+                   launcher de prueba y prueba de ejecución de un worker nuevo)
+setup.sh           instalador (descarga el motor de Zühlke en engine/)
+vendor/            AIXML original de los VIs auxiliares de Zühlke + su licencia MIT
+test/              VIs de muestra: suma, estadística y un VI roto a propósito
+docs/              guía del port (EN / ES)
+```
 
 ## Licencia
 

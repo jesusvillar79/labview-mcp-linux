@@ -1,0 +1,85 @@
+<VI _name="lvworkers_replace_string_constants.vi" description="Changes the value of string constants on a VI's block diagram, in place, without recomposing the VI. Every string constant whose value equals an element of Old Values gets the element of New Values with the same index. With Apply? false it only reports what it would change. The VI is saved only if something changed.">
+  <Control _name="VI Path" type="path" uid="4200" uid_parent="root" value="" conIdx="4" connection="required" outputs="value:4200.value"/>
+  <Control _name="Old Values" type="array{string}" uid="4201" uid_parent="root" value="[]" conIdx="5" connection="required" outputs="value:4201.value"/>
+  <Control _name="New Values" type="array{string}" uid="4202" uid_parent="root" value="[]" conIdx="6" connection="required" outputs="value:4202.value"/>
+  <Control _name="Apply?" type="bool" uid="4203" uid_parent="root" value="false" conIdx="7" connection="recommended" outputs="value:4203.value"/>
+  <Control _name="error in" type="cluster{bool.status,int32.code,string.source}" uid="4204" uid_parent="root" value="[false,0,]" conIdx="8" connection="recommended" outputs="value:4204.value"/>
+  <Indicator _name="Matched Values" type="array{string}" uid="4205" uid_parent="root" value="[]" conIdx="1" connection="recommended" inputs="value:4352.value"/>
+  <Indicator _name="Saved?" type="bool" uid="4206" uid_parent="root" value="false" conIdx="2" connection="recommended" inputs="value:4604.save"/>
+  <Indicator _name="error out" type="cluster{bool.status,int32.code,string.source}" uid="4207" uid_parent="root" value="[false,0,]" conIdx="0" connection="recommended" inputs="value:4630.error out"/>
+
+  <Constant _name="no error" outputs="value:4208.value" type="cluster{bool.status,int32.code,string.source}" uid="4208" uid_parent="root" value="[false,0,]"/>
+  <Node _name="Open VI Reference" inputs="application reference (local):,vi path:4200.value,error in (no error):4204.value" outputs="vi reference:4212.vi,error out:4212.error out" uid="4212" uid_parent="root"/>
+  <Constant outputs="value:4213.value" type="string" uid="4213" uid_parent="root" value="Constant"/>
+  <Constant outputs="value:4214.value" type="uint16{FP,BD,Other}" uid="4214" uid_parent="root" value="1"/>
+  <Call target="VI Scripting - Traverse.lvlib\3ATraverse for GObjects.vi" inputs="VI Refnum:4212.vi,Class Name:4213.value,error in (no error):4212.error out,Traverse Target:4214.value,Other Refnum:,Traverse Generated Code (F):" outputs="dup VI Refnum:,References:4215.refs,# of Refs:,error out:4215.error out" uid="4215" uid_parent="root"/>
+  <Constant outputs="value:4216.value" type="ref{LV.Constant}" uid="4216" uid_parent="root" value=""/>
+  <Constant _name="string type" outputs="value:4217.value" type="string" uid="4217" uid_parent="root" value=""/>
+
+  <Structure _name="For Loop" count="" maxin="" maxout="" uid="4300" uid_parent="root">
+    <Tunnel _id="In1" inputs="value:4215.refs" mode="index" outputs="value:4301.value" uid="4301" uid_parent="4300"/>
+    <Tunnel _id="In2" inputs="value:4201.value" outputs="value:4302.value" uid="4302" uid_parent="4300"/>
+    <Tunnel _id="In3" inputs="value:4202.value" outputs="value:4303.value" uid="4303" uid_parent="4300"/>
+    <Tunnel _id="In4" inputs="value:4216.value" outputs="value:4304.value" uid="4304" uid_parent="4300"/>
+    <Tunnel _id="In5" inputs="value:4217.value" outputs="value:4305.value" uid="4305" uid_parent="4300"/>
+    <Tunnel _id="In6" inputs="value:4208.value" outputs="value:4306.value" uid="4306" uid_parent="4300"/>
+    <Tunnel _id="In7" inputs="value:4203.value" outputs="value:4309.value" uid="4309" uid_parent="4300"/>
+    <ShiftReg uid="4307" uid_parent="4300">
+      <Left inputs="value:4215.error out" outputs="value:4308.value" uid="4308" uid_parent="4307"/>
+      <Right inputs="value:4350.error out" outputs="value:4310.value" uid="4310" uid_parent="4307"/>
+    </ShiftReg>
+    <Node _name="To More Specific Class" inputs="reference:4301.value,error in:4308.value,target class:4304.value" outputs="specific class reference:4311.node,error out:4311.error out" uid="4311" uid_parent="4300"/>
+    <Node _name="Property Node" fields="read+Value" type="{LV.Constant}" inputs="reference:4311.node,error in (no error):4311.error out" outputs="Value:4312.value,reference out:4312.node,error out:4312.error out" uid="4312" uid_parent="4300"/>
+    <Node _name="Variant To Data" inputs="error in:4306.value,Variant:4312.value,type:4305.value" outputs="error out:4313.error out,data:4313.data" uid="4313" uid_parent="4300"/>
+    <Node _name="Unbundle By Name" fields="status" inputs="input cluster:4313.error out" outputs="status:4314.status" uid="4314" uid_parent="4300"/>
+    <Node _name="Search 1D Array" inputs="1D array:4302.value,element:4313.data,start index (0):" outputs="index of element:4315.index" uid="4315" uid_parent="4300"/>
+    <Node _name="Greater Or Equal To 0?" inputs="x:4315.index" outputs="x &gt;= 0?:4316.found" uid="4316" uid_parent="4300"/>
+    <Node _name="Not" inputs="x:4314.status" outputs=".not. x?:4317.isstr" uid="4317" uid_parent="4300"/>
+    <Node _name="And" inputs="x:4316.found,y:4317.isstr" outputs="x .and. y?:4318.match" uid="4318" uid_parent="4300"/>
+    <Node _name="And" inputs="x:4318.match,y:4309.value" outputs="x .and. y?:4319.write" uid="4319" uid_parent="4300"/>
+    <Node _name="Index Array" inputs="array:4303.value,index:4315.index" outputs="element:4320.new" uid="4320" uid_parent="4300"/>
+    <Structure _name="Case Structure" selectin="4319.write" uid="4330" uid_parent="4300">
+      <Tunnel _id="In1" inputs="value:4312.node" uid="4331" uid_parent="4330"/>
+      <Tunnel _id="In2" inputs="value:4312.error out" uid="4332" uid_parent="4330"/>
+      <Tunnel _id="In3" inputs="value:4320.new" uid="4333" uid_parent="4330"/>
+      <CaseFrame selector="True" selectout="" uid="4334" uid_parent="4330">
+        <Tunnel _id="In1" outputs="value:4335.value" uid="4335" uid_parent="4334"/>
+        <Tunnel _id="In2" outputs="value:4336.value" uid="4336" uid_parent="4334"/>
+        <Tunnel _id="In3" outputs="value:4337.value" uid="4337" uid_parent="4334"/>
+        <Node _name="Property Node" fields="write+Value" type="{LV.Constant}" inputs="reference:4335.value,error in (no error):4336.value,Value:4337.value" outputs="reference out:,error out:4338.error out" uid="4338" uid_parent="4334"/>
+        <Tunnel _id="Out1" inputs="value:4338.error out" uid="4339" uid_parent="4334"/>
+      </CaseFrame>
+      <CaseFrame selector="False" selectout="" uid="4340" uid_parent="4330">
+        <Tunnel _id="In1" outputs="value:" uid="4341" uid_parent="4340"/>
+        <Tunnel _id="In2" outputs="value:4342.value" uid="4342" uid_parent="4340"/>
+        <Tunnel _id="In3" outputs="value:" uid="4343" uid_parent="4340"/>
+        <Tunnel _id="Out1" inputs="value:4342.value" uid="4344" uid_parent="4340"/>
+      </CaseFrame>
+      <Tunnel _id="Out1" outputs="value:4345.value" uid="4345" uid_parent="4330"/>
+    </Structure>
+    <Node _name="Close Reference" inputs="reference:4312.node,error in (no error):4345.value" outputs="error out:4350.error out" uid="4350" uid_parent="4300"/>
+    <Tunnel _id="Out1" cond="4318.match" inputs="value:4313.data" mode="index" outputs="value:4352.value" uid="4352" uid_parent="4300"/>
+    <Tunnel _id="Out2" cond="4319.write" inputs="value:4313.data" mode="index" outputs="value:4353.value" uid="4353" uid_parent="4300"/>
+  </Structure>
+
+  <Node _name="Array Size" inputs="array:4353.value" outputs="size(s):4600.n" uid="4600" uid_parent="root"/>
+  <Node _name="Greater Than 0?" inputs="x:4600.n" outputs="x &gt; 0?:4604.save" uid="4604" uid_parent="root"/>
+  <Structure _name="Case Structure" selectin="4604.save" uid="4610" uid_parent="root">
+    <Tunnel _id="In1" inputs="value:4212.vi" uid="4611" uid_parent="4610"/>
+    <Tunnel _id="In2" inputs="value:4310.value" uid="4612" uid_parent="4610"/>
+    <CaseFrame selector="True" selectout="" uid="4613" uid_parent="4610">
+      <Tunnel _id="In1" outputs="value:4614.value" uid="4614" uid_parent="4613"/>
+      <Tunnel _id="In2" outputs="value:4615.value" uid="4615" uid_parent="4613"/>
+      <Node _name="Invoke Node" target="Save.Instrument" type="{LV.VI}" inputs="reference:4614.value,error in (no error):4615.value,Path to saved file:,Save a Copy:,Without Diagram:" outputs="reference out:,error out:4616.error out" uid="4616" uid_parent="4613"/>
+      <Tunnel _id="Out1" inputs="value:4616.error out" uid="4617" uid_parent="4613"/>
+    </CaseFrame>
+    <CaseFrame selector="False" selectout="" uid="4618" uid_parent="4610">
+      <Tunnel _id="In1" outputs="value:" uid="4619" uid_parent="4618"/>
+      <Tunnel _id="In2" outputs="value:4620.value" uid="4620" uid_parent="4618"/>
+      <Tunnel _id="Out1" inputs="value:4620.value" uid="4621" uid_parent="4618"/>
+    </CaseFrame>
+    <Tunnel _id="Out1" outputs="value:4622.value" uid="4622" uid_parent="4610"/>
+  </Structure>
+  <Node _name="Close Reference" inputs="reference:4212.vi,error in (no error):4622.value" outputs="error out:4630.error out" uid="4630" uid_parent="root"/>
+</VI>
+<?lvmcp pane="4815"?>
