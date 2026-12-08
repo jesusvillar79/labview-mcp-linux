@@ -1,9 +1,10 @@
-<VI _name="lvworkers_save_class_as.vi" description="Saves a LabVIEW class under a new name in a new folder, member by member, without ever writing to or deleting the files the members were loaded from - the copy-only part of NI's Rename And Move Entire Library By Path.vi. Opens the class at Class Path and, through Get All Descendents and each item's VI Reference, a reference to every member VI or typedef that LabVIEW actually loaded (wherever it was loaded from). Saves the class file to New Class Path, which renames the class in memory; saves every member that exists as a file on disk into New Folder with its own file name (embedded class private data is skipped); then saves the class again so that it lists the new member files. Saved Paths lists the new path of every member saved; Member Errors one error per member saved. LabVIEW only renames a class this way when the class file is outside vi.lib, so the caller copies the template class file first. The caller should make the template files read-only while this runs, as a guard. Used to turn a Workers worker template into a new worker class.">
+<VI _name="lvworkers_save_class_as.vi" description="Saves a LabVIEW class under a new name in a new folder without ever writing to or deleting the files the members were loaded from - the copy-only part of NI\27s Rename And Move Entire Library By Path.vi. Opens the class at Class Path and, through Get All Descendents and each item\27s VI Reference, a reference to every member VI or typedef that LabVIEW actually loaded (wherever it was loaded from). 1. every member that exists as a file on disk is saved into the folder of New Class Path with its own file name (embedded class private data is skipped); 2. the class is saved to New Class Path, which renames it in memory and writes the member paths. Loaded Paths lists where LabVIEW had loaded each member from: a member loaded from vi.lib (the Workers template links Response Cases.ctl by its vi.lib path even when the class lists a copy) is only copied, so links to it in the other members still point to vi.lib. The caller fixes that with a second call, with Class Path = New Class Path, in a fresh LabVIEW, which saves every member in place. Saved Paths lists the new path of every member, Member Errors one error per member. LabVIEW only renames a class this way when the class file is outside vi.lib, so the caller copies the template class file first, and should make the template files read-only while this runs, as a guard. Used to turn a Workers worker template into a new worker class.">
   <Control _name="Class Path" type="path" uid="4200" uid_parent="root" value="" conIdx="4" connection="required" outputs="value:4200.value"/>
   <Control _name="New Class Path" type="path" uid="4201" uid_parent="root" value="" conIdx="5" connection="required" outputs="value:4201.value"/>
   <Control _name="error in" type="cluster{bool.status,int32.code,string.source}" uid="4204" uid_parent="root" value="[false,0,]" conIdx="8" connection="recommended" outputs="value:4204.value"/>
   <Indicator _name="Saved Paths" type="array{path}" uid="4207" uid_parent="root" value="[]" conIdx="2" connection="recommended" inputs="value:4441.value"/>
   <Indicator _name="Member Errors" type="array{cluster{bool.status,int32.code,string.source}}" uid="4205" uid_parent="root" value="[]" conIdx="1" connection="recommended" inputs="value:4440.value"/>
+  <Indicator _name="Loaded Paths" type="array{path}" uid="4209" uid_parent="root" value="[]" conIdx="6" connection="recommended" inputs="value:4322.value"/>
   <Indicator _name="error out" type="cluster{bool.status,int32.code,string.source}" uid="4206" uid_parent="root" value="[false,0,]" conIdx="0" connection="recommended" inputs="value:4250.err"/>
 
   <Node _name="Strip Path" inputs="path:4201.value" outputs="stripped path:4202.folder,name:" uid="4202" uid_parent="root"/>
@@ -20,14 +21,13 @@
     <Node _name="Not" inputs="x:4314.status" outputs=".not. x?:4315.ok" uid="4315" uid_parent="4300"/>
     <Tunnel _id="Out1" cond="4315.ok" inputs="value:4310.vi" mode="index" outputs="value:4320.value" uid="4320" uid_parent="4300"/>
     <Tunnel _id="Out2" cond="4315.ok" inputs="value:4313.name" mode="index" outputs="value:4321.value" uid="4321" uid_parent="4300"/>
+    <Tunnel _id="Out3" cond="4315.ok" inputs="value:4311.path" mode="index" outputs="value:4322.value" uid="4322" uid_parent="4300"/>
   </Structure>
-
-  <Node _name="Invoke Node" target="Save" type="{LV.Library}" inputs="reference:4215.ref,error in (no error):4215.err,Path:4201.value" outputs="reference out:4220.ref,error out:4220.err" uid="4220" uid_parent="root"/>
 
   <Structure _name="For Loop" count="" maxin="" maxout="" uid="4400" uid_parent="root">
     <Tunnel _id="In1" inputs="value:4320.value" mode="index" outputs="value:4401.value" uid="4401" uid_parent="4400"/>
     <Tunnel _id="In2" inputs="value:4321.value" mode="index" outputs="value:4402.value" uid="4402" uid_parent="4400"/>
-    <Tunnel _id="In3" inputs="value:4220.err" outputs="value:4404.value" uid="4404" uid_parent="4400"/>
+    <Tunnel _id="In3" inputs="value:4215.err" outputs="value:4404.value" uid="4404" uid_parent="4400"/>
     <Tunnel _id="In4" inputs="value:4202.folder" outputs="value:4405.value" uid="4405" uid_parent="4400"/>
     <Node _name="Build Path" inputs="name or relative path:4402.value,base path:4405.value" outputs="appended path:4410.path" uid="4410" uid_parent="4400"/>
     <Node _name="Invoke Node" target="Save.Instrument" type="{LV.VI}" inputs="reference:4401.value,error in (no error):4404.value,Path to saved file:4410.path,Save a Copy:,Without Diagram:" outputs="reference out:,error out:4420.err" uid="4420" uid_parent="4400"/>
@@ -35,7 +35,9 @@
     <Tunnel _id="Out2" inputs="value:4410.path" mode="index" outputs="value:4441.value" uid="4441" uid_parent="4400"/>
   </Structure>
 
-  <Node _name="Invoke Node" target="Save" type="{LV.Library}" inputs="reference:4220.ref,error in (no error):4220.err,Path:" outputs="reference out:4240.ref,error out:4240.err" uid="4240" uid_parent="root"/>
-  <Node _name="Close Reference" inputs="reference:4240.ref,error in (no error):4240.err" outputs="error out:4250.err" uid="4250" uid_parent="root"/>
+  <Node _name="Invoke Node" target="Save" type="{LV.Library}" inputs="reference:4215.ref,error in (no error):4215.err,Path:4201.value" outputs="reference out:4220.ref,error out:4220.err" uid="4220" uid_parent="root"/>
+
+
+  <Node _name="Close Reference" inputs="reference:4220.ref,error in (no error):4220.err" outputs="error out:4250.err" uid="4250" uid_parent="root"/>
 </VI>
 <?lvmcp pane="4815"?>

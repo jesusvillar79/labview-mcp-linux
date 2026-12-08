@@ -566,6 +566,15 @@ tienen un solo `Main.vi` y esos dos typedefs, así que la herramienta conserva e
   de cada miembro desde la propia clase (esté donde LabVIEW lo haya cargado), guarda la clase en
   la ruta nueva (eso la renombra en memoria), guarda en la carpeta nueva cada miembro que existe
   en disco y se salta los datos privados embebidos. No borra nada.
+* Esa primera pasada solo **copia** `Response Cases.ctl`, porque se cargó desde `vi.lib` (lo
+  muestra la salida *Loaded Paths* del auxiliar), así que `Initialization Data.ctl` seguía
+  enlazado al `Response Cases.ctl` de la plantilla. Se encontró en v0.6.1 al abrir en un
+  LabVIEW con ventana el proyecto de un worker nuevo: *Dependency loaded from new path*.
+  Guardar los miembros una segunda vez en la misma llamada no sirve (intentó escribir el
+  archivo de la plantilla y la protección de solo lectura lo detuvo con el error 8). Por eso
+  la herramienta ejecuta el auxiliar dos veces: la segunda sobre la clase nueva, abierta desde
+  su propia carpeta (en un LabVIEW sin ventana recién abierto), y guarda cada miembro en su
+  lugar.
 * El *Save* final de la clase deja las URLs de los miembros apuntando a las copias temporales;
   la herramienta las reescribe como `../<archivo>` (las URLs de un `.lvclass` son relativas al
   archivo de la clase) y agrega la clase al `.lvproj` bajo *My Computer*, como listan las suyas
@@ -573,7 +582,8 @@ tienen un solo `Main.vi` y esos dos typedefs, así que la herramienta conserva e
 * Protecciones: la carpeta de la plantilla y sus archivos quedan de solo lectura mientras
   LabVIEW trabaja (así, la ruta mala de arriba se detiene con el error 8 en vez de escribir),
   sus bytes se comparan antes y después y se reescriben si algo cambió, y la herramienta
-  comprueba que cada archivo nuevo tenga como dueña a la clase nueva.
+  comprueba que cada archivo nuevo tenga como dueña a la clase nueva y que ninguno siga
+  nombrando la carpeta de la plantilla (`_Workers` + `Templates`) ni la carpeta temporal.
 * La prueba de ejecución usa dos auxiliares más: `lvworkers_worker_launcher.vi` carga la clase
   por ruta (*Get LV Class Default Value.vi*), la convierte a `Worker.lvclass` y llama al propio
   *Worker Launcher Template.vi* de Workers; `lvworkers_try_worker.vi` ejecuta ese launcher sin
@@ -587,7 +597,8 @@ flowchart TD
     S --> R["carpeta de la plantilla en solo lectura;<br/>se guardan sus bytes para comparar"]
     R --> H["lvworkers_save_class_as.vi:<br/>la clase se guarda con el nombre nuevo,<br/>cada miembro cargado se guarda en la carpeta nueva"]
     H --> U["URLs de los miembros reescritas como ../archivo,<br/>carpeta temporal borrada"]
-    U --> O{"¿cada archivo es<br/>de la clase nueva?"}
+    U --> H2["segunda pasada: la clase nueva se abre desde su carpeta,<br/>cada miembro se guarda en su lugar"]
+    H2 --> O{"¿cada archivo es de la clase nueva,<br/>sin enlaces a la plantilla?"}
     O -- "no" --> X["se borra la carpeta nueva, error:<br/>cierra LabVIEW sin guardar y repite"]
     O -- "sí" --> P["clase agregada al .lvproj<br/>bajo My Computer"]
     P --> C["check_vi de Main.vi"] --> T["prueba de ejecución: el launcher arranca el worker<br/>como Head Worker, ¿sigue corriendo a los 6 s?"]
@@ -600,6 +611,10 @@ flowchart TD
 | Clase cargada de nuevo: rutas de los miembros según LabVIEW | los 3 desde la carpeta nueva; ningún VI de `Worker Template` en memoria | `run_vi` |
 | Worker nuevo arrancado como Head Worker con el launcher plantilla de Workers | el launcher sigue corriendo a los 6 s, sin error | 6 s |
 | `create_worker` *Sensor Presion* con la prueba de ejecución | `runTest.ok`, el launcher en *Run top level* a los 6 s, plantilla sin cambios | 18,6 s |
+| v0.6.2, proyecto con un worker de v0.6.1 abierto en un LabVIEW con ventana | *Dependency loaded from new path*; `Initialization Data.ctl` enlazaba la plantilla (la comprobación nueva lo detecta) | — |
+| v0.6.2 `create_worker` *Sensor Presion*, sin ventana, dos pasadas | sin enlaces a la plantilla, `runTest.ok`, plantilla sin cambios | 45 s |
+| ese proyecto abierto en el LabVIEW con ventana | sin aviso, proyecto sin cambios, Main.vi ejecutable | — |
+| v0.6.2 `create_worker` *Sensor Flujo* a través del LabVIEW con ventana | sin enlaces a la plantilla, Main.vi ejecutable, plantilla sin cambios | 14,4 s |
 
 Controles negativos: una ruta de clase que no existe (el launcher termina: *Idle*), una carpeta
 de worker que ya existe (también un worker existente como `Worker A`), un nombre con `/`, un

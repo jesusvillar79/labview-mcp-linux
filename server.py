@@ -2537,6 +2537,14 @@ def create_workers_example(example: str, dest_folder: str, project_name: str = "
     return res
 
 
+def _member_errors(out: dict, step: str) -> list:
+    errs = []
+    for p, e in zip(out.get("Saved Paths", []), out.get("Member Errors", [])):
+        if e.get("status") and "Not A Path" not in str(p):
+            errs.append({"file": os.path.basename(str(p)), "step": step, "error": e})
+    return errs
+
+
 @mcp.tool()
 def create_worker(project_path: str, worker_name: str, folder: str = "",
                   verify: bool = True) -> dict:
@@ -2603,12 +2611,35 @@ def create_worker(project_path: str, worker_name: str, folder: str = "",
         res["cli"] = txt[-1500:]
         return res
     err = _error_of(out, "error out")
-    member_errors = [{"file": os.path.basename(str(p)), "error": e}
-                     for p, e in zip(out.get("Saved Paths", []), out.get("Member Errors", []))
-                     if e.get("status") and "Not A Path" not in str(p)]
+    member_errors = _member_errors(out, "save")
     missing = lvworkers.fix_class_urls(cls) if os.path.isfile(cls) else ["(la clase)"]
     owner = [] if missing else lvworkers.wrong_owner(dest, worker_name + ".lvclass")
-    if err or member_errors or missing or owner:
+    if not (err or member_errors or missing or owner):
+        # Response Cases.ctl se carga desde vi.lib (la plantilla la enlaza por esa ruta),
+        # así que el paso anterior solo la copió y Initialization Data.ctl sigue apuntando
+        # a vi.lib. Segunda pasada: abrir la clase nueva desde su carpeta y guardar todo
+        # en su lugar (en un LabVIEW recién abierto si es el sin ventana).
+        try:
+            with lvworkers.ReadOnly(tdir):
+                out2, txt = _call("lvworkers_save_class_as",
+                                  {"Class Path": cls, "New Class Path": cls})
+        finally:
+            if not gui:
+                lvenv.kill_headless()
+            fixed2 = lvworkers.restore_snapshot(tdir, before)
+        if fixed2:
+            res["templateRestored"] = sorted(set(res.get("templateRestored", []) + fixed2))
+        if out2 is None:
+            err = {"status": True, "code": -1, "source": "LabVIEW no respondió (2a pasada)"}
+        else:
+            err = _error_of(out2, "error out")
+            member_errors = _member_errors(out2, "resave")
+            missing = lvworkers.fix_class_urls(cls)
+    stale = [] if missing else lvworkers.stale_links(dest, os.path.basename(staging))
+    if stale and not (err or member_errors or owner):
+        err = ("los archivos %s siguen enlazados a la plantilla o a la carpeta temporal"
+               % ", ".join(stale))
+    if err or member_errors or missing or owner or stale:
         shutil.rmtree(dest, ignore_errors=True)
         res.update({"error": err or ("no se guardaron todos los miembros" if member_errors
                                      or missing else
@@ -2616,7 +2647,7 @@ def create_worker(project_path: str, worker_name: str, folder: str = "",
                                      "LabVIEW usado ya tenía 'Worker Template.lvclass' en "
                                      "memoria. Cierra LabVIEW sin guardar y repite."),
                     "memberErrors": member_errors, "missing": missing,
-                    "wrongOwner": owner})
+                    "wrongOwner": owner, "staleLinks": stale})
         return res
     res["files"] = sorted(os.listdir(dest))
     res["projectUrl"] = lvworkers.add_class_to_project(proj, cls)

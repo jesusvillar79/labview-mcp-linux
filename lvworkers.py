@@ -393,3 +393,18 @@ def wrong_owner(folder: str, class_name: str) -> list[str]:
         if want not in data or old in data:
             bad.append(f)
     return bad
+
+
+def stale_links(folder: str, staging_name: str) -> list[str]:
+    """Member files that still link to the template folder or to the staging folder.
+    LabVIEW stores a linked path as plain text components (<vilib>, addons, _Workers,
+    Templates, ...); measured 2026-12-07: with the members saved only once,
+    Initialization Data.ctl kept the template's Response Cases.ctl and LabVIEW warned
+    'Dependency loaded from new path' when the project was opened."""
+    bad = []
+    for f in WORKER_FILES:
+        with open(os.path.join(folder, f), "rb") as fh:
+            data = fh.read()
+        if (b"_Workers" in data and b"Templates" in data) or staging_name.encode() in data:
+            bad.append(f)
+    return bad
