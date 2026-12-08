@@ -273,6 +273,26 @@ Todo se desarrolló y probó con **LabVIEW 2026 Community (64-bit) para Linux**,
 * Si ya tienes LabVIEW abierto con ventana, también escucha en el puerto 3363 y las
   herramientas usarán esa instancia.
 
+## Estructura del repositorio
+
+```
+server.py          servidor MCP (51 herramientas)
+lvenv.py           rutas, ejecución del motor, envoltorio de LabVIEWCLI
+lvclass.py         archivos .lvproj / .lvclass / .lvlib sin LabVIEW (proyectos, portador de campos, lectores)
+lvdoc.py           datos de la documentación Word: estructura, ámbito, clases, VIs (port del agente de Zühlke)
+lvdqmh.py          DQMH sin LabVIEW: nombres, reglas de eventos, plan de cableado del handler, lector de módulos
+lvworkers.py       Workers 5: catálogo y copia de ejemplos, reescritura de enlaces, regla de rutas de Linux, respaldo, worker nuevo desde la plantilla
+docx2pdf_lo.py     .docx -> PDF con LibreOffice, con el índice actualizado
+build_helpers.py   adapta los VIs auxiliares de Zühlke al panel de conectores de RunVI (adaptador general)
+helpers-src/       AIXML de los VIs auxiliares propios de este proyecto (impresión de documentación por lotes;
+                   para Workers: reemplazo de constantes de texto, copia de una clase con otro nombre,
+                   launcher de prueba y prueba de ejecución de un worker nuevo)
+setup.sh           instalador (descarga el motor de Zühlke en engine/)
+vendor/            AIXML original de los VIs auxiliares de Zühlke + su licencia MIT
+test/              VIs de muestra: suma, estadística y un VI roto a propósito
+docs/              guía del port (EN / ES)
+```
+
 ## Licencia
 
 MIT; ver [LICENSE](LICENSE). Las partes de Zühlke tienen su propia licencia MIT; ver

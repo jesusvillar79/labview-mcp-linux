@@ -290,8 +290,9 @@ lvdqmh.py          DQMH without LabVIEW: names, event rules, handler wiring plan
 lvworkers.py       Workers 5: example catalogue and copy, link rewrite, Linux path rule, backup, new worker from the template
 docx2pdf_lo.py     .docx -> PDF with LibreOffice, table of contents updated
 build_helpers.py   adapts Zühlke's helper VIs to the RunVI connector pane (generic adapter)
-helpers-src/       AIXML of this project's own helper VIs (batch documentation printer,
-                   string-constant replacer for Workers)
+helpers-src/       AIXML of this project's own helper VIs (batch documentation printer;
+                   for Workers: string-constant replacer, class save-as copy,
+                   test launcher and run test of a new worker)
 setup.sh           installer (downloads Zühlke's engine into engine/)
 vendor/            Zühlke's original helper-VI AIXML + their MIT licence
 test/              sample VIs: add, statistics, deliberately broken VI
